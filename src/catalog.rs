@@ -85,9 +85,9 @@ pub struct Catalog {
     pub known: HashMap<String, Known>,
     /// Otisky známých verzí firmwaru.
     pub known_firmware: HashMap<String, u32>,
-    pub notes: Vec<String>,
+    pub notes: Vec<crate::Both>,
     /// Drobnosti, se kterými uživatel nemusí nic dělat.
-    pub info: Vec<String>,
+    pub info: Vec<crate::Both>,
     /// False, když některý zdroj jader nešel načíst.
     pub complete: bool,
 }
@@ -192,15 +192,15 @@ pub fn build(cfg: &Config, hub: &Hub, board: Board, p: &Progress) -> Result<Cata
             }
             Err(e) => {
                 c.complete = false;
-                c.notes.push(format!("{}: {e:#}", s.repo));
+                c.notes.push(format!("{}: {e:#}", s.repo).into());
             }
         }
     }
     for (why, repos) in &offline {
-        c.notes.push(tr!("Novinky teď nejde ověřit, používám seznam z posledního načtení. {why}. Týká se: {}", "Cannot check for news now, using the list from the last reading. {why}. Affects: {}", repos.join(", ")));
+        c.notes.push(crate::both!("Novinky teď nejde ověřit, používám seznam z posledního načtení. {why}. Týká se: {}", "Cannot check for news now, using the list from the last reading. {why}. Affects: {}", repos.join(", ")));
     }
     if trees.is_empty() {
-        bail!("{}", tr!("Nepodařilo se načíst žádný zdroj. {}", "No source could be loaded. {}", c.notes.join(" ")));
+        bail!("{}", tr!("Nepodařilo se načíst žádný zdroj. {}", "No source could be loaded. {}", crate::join(&c.notes)));
     }
 
     let mut mras: Vec<(Blob, String, bool, Option<usize>)> = Vec::new(); // popis, rozsah jader, alternativa, jádro systému
@@ -267,7 +267,7 @@ pub fn build(cfg: &Config, hub: &Hub, board: Board, p: &Progress) -> Result<Cata
         let Some(t) = trees.get(r.source.as_str()) else { continue };
         match t.files.iter().find(|b| b.path == r.path) {
             Some(b) => c.menu = Some((r.file.clone(), b.clone())),
-            None => c.notes.push(tr!("V repozitáři chybí menu {}.", "The menu {} is missing in the repository.", r.path)),
+            None => c.notes.push(crate::both!("V repozitáři chybí menu {}.", "The menu {} is missing in the repository.", r.path)),
         }
     }
 
@@ -315,7 +315,7 @@ pub fn build(cfg: &Config, hub: &Hub, board: Board, p: &Progress) -> Result<Cata
                 if let Err(e) = add_archive(&mut c, hub, b, r, p) {
                     p.check()?;
                     c.complete = false;
-                    c.notes.push(format!("{}: {e:#}", b.file_name()));
+                    c.notes.push(format!("{}: {e:#}", b.file_name()).into());
                 }
             }
         }
@@ -350,17 +350,17 @@ pub fn build(cfg: &Config, hub: &Hub, board: Board, p: &Progress) -> Result<Cata
         }
     }
     if failed > 0 {
-        c.notes.push(tr!("Nestažené popisy arkádových her: {failed}. Zkus kartu načíst znovu.", "Arcade game descriptions not downloaded: {failed}. Try reading the card again."));
+        c.notes.push(crate::both!("Nestažené popisy arkádových her: {failed}. Zkus kartu načíst znovu.", "Arcade game descriptions not downloaded: {failed}. Try reading the card again."));
     }
     if !bad.is_empty() {
-        c.info.push(tr!("Popis arkádové hry je v repozitáři poškozený, přeskakuju: {}", "Broken arcade game description in the repository, skipped: {}", bad.join(", ")));
+        c.info.push(crate::both!("Popis arkádové hry je v repozitáři poškozený, přeskakuju: {}", "Broken arcade game description in the repository, skipped: {}", bad.join(", ")));
     }
     let mut seen = std::collections::HashSet::new();
     let cores = &c.cores;
     c.games.retain(|g| seen.insert((g.alternative, cores[g.core].stem.clone(), g.mra.arc_file(&g.file).to_lowercase())));
     c.games.sort_by_key(|g| g.mra.title(&g.file).to_lowercase());
     if c.cores.is_empty() {
-        bail!("{}", tr!("V repozitářích se nenašla žádná jádra pro {}. {}", "No cores for {} were found in the repositories. {}", board.name(), c.notes.join(" ")));
+        bail!("{}", tr!("V repozitářích se nenašla žádná jádra pro {}. {}", "No cores for {} were found in the repositories. {}", board.name(), crate::join(&c.notes)));
     }
     Ok(c)
 }

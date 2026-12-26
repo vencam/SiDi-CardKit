@@ -6,6 +6,8 @@
 
 A Windows app that creates and updates SD cards for the [SiDi and SiDi128](https://github.com/ManuFerHi/SiDi-FPGA) FPGA boards.
 
+![Overview of a card](docs/overview-en.png)
+
 - Reads a card and compares it with the latest cores, menu and firmware on GitHub. New releases are found automatically, the app does not need to be rebuilt.
 - Fills an empty card, or updates only what is already on a used one. You choose what gets written.
 - Builds arcade games (`.rom` + `.arc`) from MAME zips you already own, and rebuilds them when their core changes.
@@ -15,6 +17,8 @@ A Windows app that creates and updates SD cards for the [SiDi and SiDi128](https
 - Lists everything that is missing: cores, BIOS and system files, and arcade zips with the MAME version, the files needed and where they go. It also explains step by step what to do next, and the list can be saved as text or CSV. Each item you have to get is marked **free** or **commercial**.
 - Downloads the few arcade games whose owners released them for free, from the [MAME project site](https://www.mamedev.org/roms/). You confirm non-commercial use first.
 - Deletes games, cores and broken zips from the card on the **Delete from card** page. It shows the exact list, asks for confirmation and copies every file to this computer before deleting it.
+
+![What to update, add and get](docs/todo-en.png)
 
 ### Use
 
@@ -48,6 +52,8 @@ For arcade games, add the folder with your zips on the **Arcade games** page. Su
 
 Aplikace pro Windows, která vytváří a aktualizuje SD karty pro FPGA desky [SiDi a SiDi128](https://github.com/ManuFerHi/SiDi-FPGA).
 
+![Přehled karty](docs/overview-cs.png)
+
 - Přečte kartu a porovná ji s nejnovějšími jádry, menu a firmwarem na GitHubu. Nové verze pozná sama, aplikace se kvůli nim nemusí znovu sestavovat.
 - Prázdnou kartu naplní, na používané aktualizuje jen to, co už na ní je. Co se zapíše, si vybereš.
 - Ze zipů pro MAME, které už máš, složí arkádové hry (`.rom` + `.arc`). Když se změní jejich jádro, složí je znovu.
@@ -57,6 +63,8 @@ Aplikace pro Windows, která vytváří a aktualizuje SD karty pro FPGA desky [S
 - Sepíše všechno, co chybí: jádra, BIOSy a systémové soubory i zipy arkád s verzí MAME, potřebnými soubory a místem, kam patří. Krok za krokem popíše, jak pokračovat, a seznam jde uložit jako text nebo CSV. U všeho, co máš sehnat, je štítek **zdarma**, nebo **komerční**.
 - Pár arkádových her, které jejich majitelé uvolnili zdarma, stáhne z [webu projektu MAME](https://www.mamedev.org/roms/). Nejdřív potvrdíš nekomerční použití.
 - Na stránce **Smazat z karty** smaže hry, jádra a vadné zipy. Ukáže přesný seznam, počká na potvrzení a každý soubor před smazáním zkopíruje do počítače.
+
+![Co aktualizovat, doplnit a sehnat](docs/todo-cs.png)
 
 ### Použití
 

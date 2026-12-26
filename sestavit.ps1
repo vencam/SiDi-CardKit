@@ -28,4 +28,5 @@ if (Test-Path $exe) { Move-Item $exe $old }
 Copy-Item (Join-Path $root 'target\release\SiDi-CardKit.exe') $exe
 Get-ChildItem (Join-Path $root 'dist\SiDi-CardKit.stara*.exe') | ForEach-Object { try { Remove-Item $_.FullName -Force } catch {} }
 Copy-Item (Join-Path $root 'README.md'), (Join-Path $root 'THIRD-PARTY-LICENSES.txt') (Join-Path $root 'dist') -Force
+Copy-Item (Join-Path $root 'docs') (Join-Path $root 'dist') -Recurse -Force
 Write-Host "Hotovo: $root\dist\SiDi-CardKit.exe"

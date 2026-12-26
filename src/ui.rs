@@ -396,7 +396,7 @@ fn primary(ui: &mut egui::Ui, text: String, on: bool) -> bool {
 /// 124940 -> „124 940“
 fn thousands(n: usize) -> String {
     let s = n.to_string();
-    s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some('\u{a0}').into_iter().chain([c])).collect()
+    s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some(if cardkit::is_czech() { '\u{a0}' } else { ',' }).into_iter().chain([c])).collect()
 }
 fn danger(ui: &mut egui::Ui, text: String, on: bool) -> bool {
     let b = egui::Button::new(bold(text, 15.0).color(if on { Color32::from_rgb(40, 10, 8) } else { DIM }))
@@ -884,6 +884,10 @@ impl App {
                             cardkit::set_czech(cz);
                             self.settings.czech = Some(cz);
                             self.save();
+                            // Uložené texty v původním jazyce se sestaví znovu.
+                            if let Some(d) = self.target.as_ref().and_then(|t| self.drives.iter().find(|d| Some(d.letter) == t.letter)) { self.target = Some(target_of(d)); }
+                            self.gone = None;
+                            self.refresh_missing();
                         }
                     }
                 });
@@ -1034,7 +1038,7 @@ impl App {
             (count(RowState::New), tr!("jader na kartě není", "cores not on the card"), NEW, Tab::Todo, 2),
             (g(&|s| matches!(s, GameState::Installed(_))), tr!("arkádových her na kartě", "arcade games on the card"), GOOD, Tab::Arcade, 3),
             (ready, tr!("her jde přidat", "games can be added"), NEW, Tab::Todo, 2),
-            (damaged, tr!("her má jinou ROM, jde obnovit", "games with a different ROM, can be refreshed"), if damaged > 0 { WARN } else { GOOD }, Tab::Todo, 1),
+            (damaged, tr!("her má jinou ROM, jde obnovit", "games to rebuild (ROM differs)"), if damaged > 0 { WARN } else { GOOD }, Tab::Todo, 1),
         ];
         ui.columns(3, |cols| {
             for (i, (n, text, color, tab, filter)) in stats.into_iter().enumerate() {
@@ -1102,7 +1106,7 @@ impl App {
             ui.label(dim(tr!("Souborů, které aplikace nezná a nechá být: {}", "Files the app does not know and will leave alone: {}", self.unpacked)));
         }
         for t in &cat.info {
-            ui.label(dim(t));
+            ui.label(dim(t.to_string()));
         }
     }
 
@@ -1118,7 +1122,7 @@ impl App {
             self.notice(ui, WARN, tr!("Karta vypadá, že je připravená pro {}, ale vybraná je deska {}.", "The card seems to be prepared for {}, but {} is selected.", card.raw.board.unwrap().name(), cat.board.name()));
         }
         for n in &cat.notes {
-            self.notice(ui, WARN, n.clone());
+            self.notice(ui, WARN, n.to_string());
         }
         if !self.fresh.is_empty() {
             let mut n: Vec<_> = self.fresh.iter().map(|i| cat.cores[*i].title.as_str()).collect();
@@ -1329,7 +1333,7 @@ impl App {
                         cut(ui, if off { dim(&t.name) } else { RichText::new(&t.name) });
                     });
                     cell(ui, w * 0.09, |ui| chip(ui, t.kind.clone(), [ACCENT, WARN, NEW, DIM, DIM][t.part]));
-                    cell(ui, w * if own { 0.28 } else if ask { 0.4 } else { 0.48 }, |ui| {
+                    cell(ui, w * if own { 0.25 } else if ask { 0.4 } else { 0.48 }, |ui| {
                         if let Some(f) = t.free { chip(ui, missing::licence(f), if f { GOOD } else { DIM }); }
                         ui.add(egui::Label::new(dim(&t.info).small()).truncate()); });
                     if own {
@@ -2442,7 +2446,7 @@ mod snapshot {
         }
     }
     #[derive(Default)]
-    pub struct Snap { file: Option<PathBuf>, idle: u32, confirm: bool, write: bool, tab: usize, welcome: bool, part: usize, filter: usize, detail: bool, pub wheel: u32, click: Vec<(f32, f32)>, folder: Option<PathBuf> }
+    pub struct Snap { file: Option<PathBuf>, idle: u32, confirm: bool, write: bool, tab: usize, welcome: bool, demo: bool, part: usize, filter: usize, detail: bool, pub wheel: u32, click: Vec<(f32, f32)>, folder: Option<PathBuf> }
     impl App {
         pub fn snapshot_args(&mut self, ctx: &egui::Context) {
             let a: Vec<String> = std::env::args().collect();
@@ -2457,6 +2461,7 @@ mod snapshot {
             self.snap.click = get("--click").unwrap_or_default().split(';').filter_map(|t| { let (x, y) = t.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).collect();
             self.snap.folder = get("--folder").map(PathBuf::from);
             self.snap.detail = a.iter().any(|x| x == "--detail");
+            self.snap.demo = a.iter().any(|x| x == "--demo");
             if let Some(l) = get("--lang") { cardkit::set_czech(l == "cs"); }
             if let Some(t) = get("--target") {
                 assert!(Path::new(&t).parent().is_some() || !self.snap.write);
@@ -2469,6 +2474,14 @@ mod snapshot {
             ctx.request_repaint();
             if self.job.is_some() { self.snap.idle = 0; return; }
             self.snap.idle += 1;
+            // Obrázky do návodu: místo pracovní složky ukázková karta 64 GB.
+            if self.snap.demo {
+                if let (Some(t), Some(l)) = (&mut self.target, &mut self.loaded) {
+                    t.label = format!("E: SiDi128 ({})", cardkit::human_size(64_000_000_000));
+                    let raw = &mut Arc::make_mut(&mut l.card).raw;
+                    (raw.fs, raw.total, raw.free) = ("exFAT".into(), 64_000_000_000, 41_300_000_000);
+                }
+            }
             if self.snap.idle == 3 && self.report.is_none() {
                 self.tab = [Tab::Overview, Tab::Cores, Tab::Arcade, Tab::Files, Tab::Missing, Tab::Report, Tab::Todo, Tab::Remove][self.snap.tab];
                 self.kind = self.snap.filter.min(4);

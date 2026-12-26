@@ -25,6 +25,32 @@ pub fn set_czech(on: bool) {
     CZECH.store(on, Ordering::Relaxed);
 }
 
+/// Zpráva, která se uchovává, a proto musí jít přepnout do druhého jazyka i později.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Both {
+    pub cs: String,
+    pub en: String,
+}
+impl std::fmt::Display for Both {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(if is_czech() { &self.cs } else { &self.en })
+    }
+}
+impl From<String> for Both {
+    fn from(s: String) -> Both { Both { cs: s.clone(), en: s } }
+}
+pub fn join(v: &[Both]) -> String {
+    v.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(" ")
+}
+
+/// Jako `tr!`, ale v obou jazycích najednou.
+#[macro_export]
+macro_rules! both {
+    ($cs:literal, $en:literal $(, $($a:tt)*)?) => {
+        $crate::Both { cs: format!($cs $(, $($a)*)?), en: format!($en $(, $($a)*)?) }
+    };
+}
+
 /// Text ve zvoleném jazyce: nejdřív česky, potom anglicky.
 #[macro_export]
 macro_rules! tr {
