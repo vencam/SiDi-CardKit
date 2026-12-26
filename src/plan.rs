@@ -471,6 +471,7 @@ pub fn execute(cfg_data: &Path, hub: &Hub, cat: &Catalog, card: &Card, lib: &Lib
                 let set = rd.set(lib, g);
                 let r = g.mra.main_rom(&set).with_context(|| tr!("popis neobsahuje ROM", "the description has no ROM"))?;
                 let (rom, warn) = build_rom(r, &set)?;
+                let warn = warn.or_else(|| crate::games::other_version(r, &set));
                 let base = g.mra.rom_base(&g.file);
                 let file = format!("{dir}/{base}.rom");
                 let sha = git_sha(&rom);

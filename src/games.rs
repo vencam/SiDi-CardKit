@@ -3,7 +3,7 @@ use crate::card::Card;
 use crate::catalog::{Catalog, Game};
 use crate::config::Config;
 use crate::github::ext_of;
-use crate::mra::{close_packs, list_zip, missing_parts, nested_zips, rom_size, Place, RomSet, ZipEntry};
+use crate::mra::{close_packs, list_zip, missing_parts, nested_zips, parts, rom_size, Place, Rom, RomSet, ZipEntry};
 use crate::{archive, tr, Progress};
 use anyhow::Result;
 use std::collections::{BTreeSet, BTreeMap, HashMap, HashSet};
@@ -32,9 +32,12 @@ impl Library {
         let mut l = Library::default();
         let mut packs = Vec::new();
         for f in folders {
+            // Jen vybraná složka: jméno poslední podsložky by na obrazovce zůstalo i u další práce.
+            p.say(tr!("Hledám zipy s hrami v {}", "Looking for game zips in {}", f.display()), -1.0);
             l.walk(f, 0, &mut packs, p)?;
         }
         l.archives(&packs, store, wanted, p)?;
+        p.say(tr!("Kontroluju zipy s hrami", "Checking the game zips"), -1.0);
         if let Some(c) = card {
             for (key, (rel, _)) in &c.raw.files {
                 if ext_of(key) == "zip" {
@@ -102,7 +105,6 @@ impl Library {
 
     fn walk(&mut self, d: &Path, depth: usize, packs: &mut Vec<PathBuf>, p: &Progress) -> Result<()> {
         p.check()?;
-        p.say(tr!("Hledám hry v {}", "Looking for games in {}", d.display()), -1.0);
         let Ok(it) = std::fs::read_dir(d) else { return Ok(()) };
         for e in it.flatten() {
             let Ok(t) = e.file_type() else { continue };
@@ -142,6 +144,8 @@ impl Library {
 #[derive(Default)]
 pub struct Reader {
     seen: HashMap<Place, Vec<ZipEntry>>,
+    /// Seřazené názvy zipů, aby šly rychle najít ty se stejným začátkem.
+    names: Option<Vec<String>>,
 }
 
 impl Reader {
@@ -152,7 +156,40 @@ impl Reader {
         if g.mra.main_rom(&s).is_some_and(|r| !missing_parts(r, &s).is_empty()) {
             self.fill(&mut s, lib, g, true);
         }
+        if let Some(r) = g.mra.main_rom(&s).filter(|r| !missing_parts(r, &s).is_empty()) {
+            self.renamed(&mut s, lib, r);
+        }
         s
+    }
+
+    /// Zip s něčím navíc na konci názvu: „hra (1).zip“ z prohlížeče nebo „hra68.zip“ od autora úpravy.
+    /// Podle součtu CRC se vezme cokoli. Podle pouhého názvu jen když většina zipu sedí a hra z něj bude celá.
+    fn renamed(&mut self, s: &mut RomSet, lib: &Library, r: &Rom) {
+        let names = self.names.get_or_insert_with(|| { let mut v: Vec<String> = lib.zips.keys().cloned().collect(); v.sort(); v });
+        let mut found = Vec::new();
+        for z in &r.zips {
+            let z = z.to_lowercase();
+            let stem = z.trim_end_matches(".zip");
+            if stem.is_empty() { continue }
+            let from = names.partition_point(|n| n.as_str() < stem);
+            found.extend(names[from..].iter().take_while(|n| n.starts_with(stem)).filter(|n| **n != z && !n[stem.len()..].starts_with(|c: char| c.is_alphabetic())).cloned());
+        }
+        let by_crc = |x: &crate::mra::Part, e: &ZipEntry| x.crcs.contains(&e.crc) || x.join.contains(&e.crc);
+        let mut packs: Vec<Vec<ZipEntry>> = Vec::new();
+        for p in found.iter().filter_map(|n| lib.zips.get(n)).flatten() {
+            let v = self.seen.entry(p.clone()).or_insert_with(|| list_zip(p.clone()).unwrap_or_default());
+            s.files.extend(v.iter().filter(|e| parts(r).any(|x| by_crc(x, e))).cloned());
+            if missing_parts(r, s).is_empty() { return }
+            packs.push(v.clone());
+        }
+        for v in packs {
+            let (all, sure) = parts(r).filter(|x| !x.crcs.is_empty()).fold((0, 0), |(a, n), x| (a + 1, n + v.iter().any(|e| by_crc(x, e)) as usize));
+            if sure * 2 < all { continue }
+            let safe = s.files.len();
+            s.files.extend(v);
+            if missing_parts(r, s).is_empty() { return }
+            s.files.truncate(safe);
+        }
     }
 
     fn fill(&mut self, s: &mut RomSet, lib: &Library, g: &Game, nested: bool) {
@@ -262,6 +299,12 @@ pub fn evaluate(cat: &Catalog, card: Option<&Card>, lib: &Library, p: &Progress)
         }
     }
     Ok(out)
+}
+
+/// Upozornění, že hra je složená i ze souborů jiné verze, než jakou čeká popis.
+pub fn other_version(r: &Rom, set: &RomSet) -> Option<String> {
+    let v = set.differing(r);
+    (!v.is_empty()).then(|| tr!("soubory {} jsou z jiné verze, než jakou čeká popis hry. Nejspíš poběží, jistota to ale není.", "files {} are from a different version than the game description expects. It will probably run, but that is not certain.", v.join(", ")))
 }
 
 /// Řádek přehledu chybějících souborů.
@@ -433,5 +476,41 @@ mod tests {
         for (a, b) in [("0282", "0.282"), ("277", "0.277"), ("0.245", "0.245"), ("", "")] {
             assert_eq!(super::mame_label(a), b);
         }
+    }
+
+    /// Zip s něčím navíc na konci názvu se pozná podle obsahu, cizí zip se stejnými názvy souborů ne.
+    #[test]
+    fn renamed_zip() {
+        use super::*;
+        use crate::mra::Mra;
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!("cardkit-nazev-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip = |name: &str, files: &[(&str, &[u8])]| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+            for (n, d) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(d).unwrap();
+            }
+            z.finish().unwrap();
+        };
+        let crc = |d: &[u8]| { zip("crc.zip", &[("x", d)]); list_zip(Place { path: dir.join("crc.zip"), inner: None }).unwrap()[0].crc };
+        let text = format!("<misterromdescription><name>H</name><rom index=\"0\" zip=\"hra.zip\" md5=\"None\"><part name=\"p.1\" crc=\"{:08x}\"/><part name=\"g.1\" crc=\"{:08x}\"/><part name=\"g.2\" crc=\"{:08x}\"/></rom></misterromdescription>", crc(b"program"), crc(b"grafika1"), crc(b"grafika2"));
+        std::fs::remove_file(dir.join("crc.zip")).unwrap();
+        let g = Game { file: "H.mra".into(), mra: Mra::parse(text.as_bytes()).unwrap(), core: 0, alternative: false, system: false };
+        let look = || {
+            let lib = Library::scan(&[dir.clone()], None, &dir.join("cache"), &HashSet::from(["hra.zip".to_string()]), &Progress::silent()).unwrap();
+            let s = Reader::default().set(&lib, &g);
+            let r = g.mra.main_rom(&s).unwrap();
+            (missing_parts(r, &s).len(), s.differing(r))
+        };
+        zip("hrabe.zip", &[("p.1", b"program"), ("g.1", b"grafika1"), ("g.2", b"grafika2")]);
+        zip("hra2.zip", &[("p.1", b"jine"), ("g.1", b"jina"), ("g.2", b"jina2")]);
+        assert_eq!(look(), (3, vec![]));
+        zip("hra68.zip", &[("p.1", b"novejsi"), ("gfx1", b"grafika1"), ("gfx2", b"grafika2")]);
+        assert_eq!(look(), (0, vec!["p.1".to_string()]));
+        zip("hra (1).zip", &[("p.1", b"program")]);
+        assert_eq!(look(), (0, vec![]));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -42,9 +42,9 @@ fn holds(zip: &Path, r: &Requirement) -> bool {
 /// Soubory ve složce vybrané uživatelem, i v podsložkách.
 pub fn list(d: &Path, p: &Progress) -> Result<Vec<PathBuf>> {
     let (mut out, mut todo) = (Vec::new(), vec![(d.to_path_buf(), 0)]);
+    p.say(tr!("Hledám v {}", "Searching {}", d.display()), -1.0);
     while let Some((d, depth)) = todo.pop() {
         p.check()?;
-        p.say(tr!("Hledám v {}", "Searching {}", d.display()), -1.0);
         let rd = match std::fs::read_dir(&d) { Ok(x) => x, Err(e) if depth == 0 => return Err(e.into()), Err(_) => continue };
         for e in rd.flatten() {
             let Ok(t) = e.file_type() else { continue };

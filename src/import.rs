@@ -168,9 +168,10 @@ fn gather(cfg: &Config, from: &Path, wanted: &HashSet<String>, store: &Path, im:
     let top = from.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     let mut todo = vec![(from.to_path_buf(), vec![top], 0)];
     let mut first = true;
+    let say = || p.say(tr!("Hledám hry v {}", "Looking for games in {}", from.display()), -1.0);
+    say();
     while let Some((d, dirs, depth)) = todo.pop() {
         p.check()?;
-        p.say(tr!("Hledám hry v {}", "Looking for games in {}", d.display()), -1.0);
         let rd = match std::fs::read_dir(&d) { Ok(x) => x, Err(e) if first => return Err(e.into()), Err(_) => continue };
         first = false;
         let mut files = Vec::new();
@@ -201,10 +202,17 @@ fn gather(cfg: &Config, from: &Path, wanted: &HashSet<String>, store: &Path, im:
                 Ok(v) => out.extend(v),
                 Err(e) => { p.check()?; im.problems.push(format!("{name}: {e:#}")) }
             }
+            say();
         }
     }
     crate::mra::close_packs();
+    out.retain(|r| !junk(cfg, r));
     Ok(out)
+}
+
+/// Skryté soubory z Macu a BIOSy, které mají vlastní místo na kartě, nejsou hry.
+fn junk(cfg: &Config, r: &Raw) -> bool {
+    r.name.starts_with("._") || r.dirs.iter().any(|d| d == "__MACOSX") || cfg.required.iter().any(|q| q.alias.iter().chain([&q.file]).any(|n| n.eq_ignore_ascii_case(&r.name)))
 }
 
 /// Zip arkádové hry poznáme podle názvu, když v něm není nic, co by patřilo jinam.

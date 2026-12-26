@@ -20,7 +20,7 @@ pub struct Part {
     pub length: usize,
     pub pattern: Option<Vec<u8>>,
     /// Součty kusů, ze kterých jde soubor spojit, když celý není.
-    join: Vec<u32>,
+    pub(crate) join: Vec<u32>,
     /// Zipy, ve kterých soubor bývá.
     pub usual: Vec<String>,
     map_index: usize,
@@ -588,6 +588,11 @@ impl RomSet {
         by_crc.or_else(|| p.name.as_ref().and_then(|n| self.files.iter().find(|f| f.name == *n)))
     }
 
+    /// Soubory, které se našly jen podle názvu a kontrolní součet mají jiný. Nejspíš jsou z jiné verze hry.
+    pub fn differing(&self, rom: &Rom) -> Vec<String> {
+        parts(rom).filter(|p| !p.crcs.is_empty() && p.data.is_none() && !self.exact(p)).filter_map(|p| self.find(p)).map(|e| e.name.clone()).collect()
+    }
+
     /// Kusy, ze kterých jde soubor spojit. Jen když jsou všechny.
     fn pieces(&self, p: &Part) -> Option<Vec<&ZipEntry>> {
         if p.join.is_empty() { return None }
@@ -632,6 +637,14 @@ pub fn describe(p: &Part) -> String {
         (None, Some(c)) => format!("CRC {c:08x}"),
         _ => tr!("prázdná část", "empty part"),
     }
+}
+
+/// Všechny části ROM, i ty ve skupinách.
+pub fn parts(rom: &Rom) -> impl Iterator<Item = &Part> {
+    rom.pieces.iter().flat_map(|x| match x {
+        Piece::Part(p) => std::slice::from_ref(p),
+        Piece::Group { parts, .. } => parts.as_slice(),
+    })
 }
 
 pub fn missing_parts(rom: &Rom, set: &RomSet) -> Vec<String> {

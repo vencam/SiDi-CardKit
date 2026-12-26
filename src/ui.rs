@@ -712,6 +712,7 @@ impl App {
                     self.detail = None;
                     let mut s = if able.is_empty() { tr!("{t} je na kartě, hotovo.", "{t} is on the card, done.") }
                         else { tr!("{t}: máš všechno, je vybraná k zápisu. Klikni na „Zapsat na kartu…“.", "{t}: you have everything and it is selected. Click “Write to card…”.") };
+                    if let Some(w) = able.first().and_then(|i| { let g = &l.cat.games[*i]; let set = games::Reader::default().set(&l.lib, g); games::other_version(g.mra.main_rom(&set)?, &set) }) { s += " "; s += &tr!("Pozor: {w}", "Note: {w}"); }
                     if more > 0 { s += " "; s += &tr!("Našly se i další hry: {more}.", "Other games found too: {more}."); }
                     (GOOD, s)
                 }
@@ -1934,7 +1935,10 @@ impl App {
                 }
             });
             if !n.mame.is_empty() {
-                ui.label(dim(tr!("Popis hry vznikl podle MAME {}. Jiná verze zipu stačí taky, když v ní sedí soubory vypsané dole.", "The game description was made for MAME {}. A zip from another version works too, as long as the files listed below match.", n.mame)));
+                ui.label(dim(tr!("Popis hry vznikl podle MAME {}. Jiná verze zipu stačí taky, když v ní sedí soubory vypsané dole. Název může mít něco navíc na konci, třeba (1).", "The game description was made for MAME {}. A zip from another version works too, as long as the files listed below match. Its name may have something extra at the end, such as (1).", n.mame)));
+            }
+            if n.games[0].contains("(Hack") && !n.zip.starts_with("neo") {
+                ui.label(dim(tr!("Je to úprava od fanoušků, v běžných sadách MAME nebývá. Autor ji může vydávat pod trochu jiným názvem zipu.", "This is a fan-made modification, usually not part of MAME sets. Its author may publish it under a slightly different zip name.")));
             }
             if n.broken {
                 ui.label(RichText::new(tr!("Na kartě je neúplná ROM, hra s ní nejspíš nepoběží. Po doplnění zipu ji aplikace nahradí.", "The ROM on the card is incomplete, the game will probably not run with it. Once you add the zip, the app replaces it.")).color(WARN));

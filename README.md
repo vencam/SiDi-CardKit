@@ -22,7 +22,7 @@ A Windows app that creates and updates SD cards for the [SiDi and SiDi128](https
 3. Check the selection and click **Write to card…**. The app shows the plan and asks for confirmation.
 4. Eject the card with "Safely Remove Hardware".
 
-For arcade games, add the folder with your zips on the **Arcade games** page. Subfolders, 7z and rar archives and zips packed inside a larger archive are read too.
+For arcade games, add the folder with your zips on the **Arcade games** page. Subfolders, 7z and rar archives and zips packed inside a larger archive are read too. A zip with something extra at the end of its name, such as `game (1).zip`, is recognised by its contents.
 
 **Firmware.** The app only stores `firmware.upg` on the card; you confirm the upgrade in the SiDi menu. On the classic SiDi, a board with firmware older than 14 December 2023 must be upgraded to the intermediate version first, otherwise it may be bricked. The app offers both.
 
@@ -62,7 +62,7 @@ Aplikace pro Windows, která vytváří a aktualizuje SD karty pro FPGA desky [S
 3. Zkontroluj výběr a klikni na **Zapsat na kartu…**. Aplikace ukáže plán a počká na potvrzení.
 4. Kartu odeber přes „Bezpečně odebrat hardware“.
 
-Složku se zipy pro arkády přidáš na stránce **Arkádové hry**. Prohledají se i podsložky, archivy 7z a rar a zipy zabalené ve větším archivu.
+Složku se zipy pro arkády přidáš na stránce **Arkádové hry**. Prohledají se i podsložky, archivy 7z a rar a zipy zabalené ve větším archivu. Zip s něčím navíc na konci názvu, třeba `hra (1).zip`, aplikace pozná podle obsahu.
 
 **Firmware.** Aplikace jen uloží `firmware.upg` na kartu, nahrání do desky potvrdíš v menu SiDi. Klasické SiDi s firmwarem starším než 14. 12. 2023 potřebuje nejdřív mezikrok, jinak se deska může poškodit. Aplikace nabízí obojí.
 
