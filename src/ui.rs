@@ -2,7 +2,7 @@
 use cardkit::card::{self, Card, Status};
 use cardkit::catalog::{self, Catalog};
 use cardkit::config::{self, Board, Config};
-use cardkit::supply;
+use cardkit::{remove, supply};
 use cardkit::games::{self, GameState, Library, Need};
 use cardkit::import;
 use cardkit::github::Hub;
@@ -49,7 +49,7 @@ struct Target {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Tab { Overview, Todo, Cores, Arcade, Files, Missing, Report }
+enum Tab { Overview, Todo, Cores, Arcade, Files, Missing, Report, Remove }
 
 struct Loaded {
     cfg: Config,
@@ -65,6 +65,9 @@ enum Msg {
     Checked(Box<Loaded>, Option<Found>),
     Done(Box<Report>),
     Import(import::Import),
+    /// Co jde z karty smazat.
+    Contents(remove::Contents),
+    Removed(Box<Loaded>, plan::Removed),
     Error(String),
 }
 
@@ -84,17 +87,17 @@ enum Item { Firmware, Menu, Core(usize), Game(usize), Bios(usize), Zip(usize), H
 
 /// Položka, kterou si uživatel nechal zkontrolovat.
 #[derive(Clone)]
-enum Check { Bios(String), /** Soubory popisů her z jednoho řádku. */ Game(Vec<String>), Folder }
+enum Check { Bios(String), /** Soubory popisů her z jednoho řádku. */ Game(Vec<String>), Folder, /** Hry podle obsahu archivů. */ Content }
 
 /// Odkud dodat soubory před kontrolou.
-enum Supply { Nothing, File(PathBuf, config::Requirement), Web(config::Requirement), Folder(PathBuf, Vec<config::Requirement>), /** Stránka volné hry na webu MAME. */ Free(String) }
+enum Supply { Nothing, File(PathBuf, config::Requirement), Web(config::Requirement), Folder(PathBuf, Vec<config::Requirement>), /** Stránka volné hry na webu MAME. */ Free(String), Content }
 
 /// Co se našlo ve složce, kterou uživatel vybral.
-struct Found { dir: PathBuf, copied: Vec<String>, failed: Vec<String> }
+struct Found { dir: PathBuf, copied: Vec<String>, failed: Vec<String>, looked: Option<games::Looked> }
 
 /// Co s chybějícím souborem udělat.
 #[derive(Clone)]
-enum Act { Check(Check), Unpack(usize), Download(usize), Choose(usize), Folder, /** Otevře okno hry, stažení se potvrzuje tam. */ Detail(usize) }
+enum Act { Check(Check), Unpack(usize), Download(usize), Choose(usize), Folder, Content, /** Otevře okno hry, stažení se potvrzuje tam. */ Detail(usize) }
 
 struct Todo {
     item: Item,
@@ -148,6 +151,15 @@ pub struct App {
     arrived: BTreeSet<usize>,
     /// Souhlas s podmínkou webu MAME u volné hry.
     agreed: bool,
+    /// Obsah karty na stránce Smazat z karty, výběr a připravené smazání.
+    contents: Option<remove::Contents>,
+    contents_asked: bool,
+    picked: BTreeSet<usize>,
+    kind: usize,
+    removing: Option<remove::Plan>,
+    forget: bool,
+    forget_keys: Vec<String>,
+    removed: Option<(Color32, String, Option<PathBuf>)>,
     import: Option<import::Import>,
     /// Systém, na který je zúžený seznam ostatních her.
     file_sys: Option<usize>,
@@ -245,6 +257,8 @@ mod ico {
     pub const SAVE: &str = "\u{e74e}";
     pub const NEXT: &str = "\u{e76c}";
     pub const CARD: &str = "\u{e7f1}";
+    pub const TRASH: &str = "\u{e74d}";
+    pub const FIND: &str = "\u{e721}";
     pub const COFFEE: &str = "\u{ec32}";
 }
 fn icon_font(size: f32) -> FontId {
@@ -379,6 +393,11 @@ fn primary(ui: &mut egui::Ui, text: String, on: bool) -> bool {
         .fill(if on { ACCENT } else { CARD }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(10)).min_size(vec2(140.0, 38.0));
     ui.add_enabled(on, b).clicked()
 }
+fn danger(ui: &mut egui::Ui, text: String, on: bool) -> bool {
+    let b = egui::Button::new(bold(text, 15.0).color(if on { Color32::from_rgb(40, 10, 8) } else { DIM }))
+        .fill(if on { BAD } else { CARD }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(10)).min_size(vec2(140.0, 38.0));
+    ui.add_enabled(on, b).clicked()
+}
 /// Buňka pevné šířky, delší text se zkrátí.
 fn cell(ui: &mut egui::Ui, w: f32, add: impl FnOnce(&mut egui::Ui)) {
     ui.allocate_ui_with_layout(vec2(w, 26.0), Layout::left_to_right(Align::Center), |ui| {
@@ -417,7 +436,7 @@ impl App {
             board: if settings.board128 { Board::SiDi128 } else { Board::SiDi },
             seen: Seen::open(&data), fresh: HashSet::new(), data, settings, drives: vec![], drives_at: std::time::Instant::now(), target: None, board_forced: false, tab: Tab::Overview,
             job: None, loaded: None, sel: Selection::default(), rows: vec![], unpacked: 0, search: String::new(), group: String::new(), alternatives: false,
-            game_filter: 0, todo_part: 0, part: 0, gone: None, detail: None, copied: None, saved: None, checking: None, checked: None, arrived: BTreeSet::new(), agreed: false, import: None, file_sys: None, error: None, report: None, confirm: None,
+            game_filter: 0, todo_part: 0, part: 0, gone: None, detail: None, copied: None, saved: None, checking: None, checked: None, arrived: BTreeSet::new(), agreed: false, contents: None, contents_asked: false, picked: BTreeSet::new(), kind: 0, removing: None, forget: true, forget_keys: vec![], removed: None, import: None, file_sys: None, error: None, report: None, confirm: None,
             #[cfg(feature = "snapshot")]
             snap: Default::default(),
         };
@@ -512,6 +531,7 @@ impl App {
         let cancelled = self.job.take().unwrap().progress.check().is_err();
         match m {
             Msg::Loaded(l) => {
+                self.forget_contents();
                 let same = self.loaded.as_ref().is_some_and(|o| Arc::ptr_eq(&o.cat, &l.cat) && Arc::ptr_eq(&o.card, &l.card));
                 self.board = l.cat.board;
                 if !same {
@@ -529,7 +549,25 @@ impl App {
                     }
                 }
             }
-            Msg::Checked(l, f) => self.after_check(*l, f),
+            Msg::Checked(l, f) => { self.forget_contents(); self.after_check(*l, f) }
+            Msg::Contents(c) => self.contents = Some(c),
+            Msg::Removed(l, r) => {
+                self.forget_contents();
+                self.after_check(*l, None);
+                let keys = std::mem::take(&mut self.forget_keys);
+                // Co se nesmazalo celé, zůstává v nabídce.
+                if r.errors.is_empty() && !r.cancelled && !keys.is_empty() {
+                    self.settings.ignored.extend(keys);
+                    self.save();
+                }
+                self.drop_ignored();
+                self.gone = None;
+                self.refresh_missing();
+                let mut t = vec![tr!("Smazané soubory: {}, uvolněno {}.", "Files deleted: {}, {} freed.", r.files, human_size(r.bytes))];
+                if r.cancelled { t.push(tr!("Mazání bylo přerušeno, zbytek na kartě zůstal.", "Deleting was interrupted, the rest stayed on the card.")); }
+                if !r.errors.is_empty() { t.push(tr!("Nepovedlo se: {}.", "Failed: {}.", r.errors.join("; "))); }
+                self.removed = Some((if r.errors.is_empty() && !r.cancelled { GOOD } else { WARN }, t.join(" "), r.backup));
+            }
             Msg::Done(r) => {
                 self.report = Some(*r);
                 self.tab = Tab::Report;
@@ -590,7 +628,7 @@ impl App {
         let (cfg, cat, card, mut dirs, data) = (l.cfg.clone(), l.cat.clone(), l.card.clone(), self.settings.rom_dirs.clone(), self.data.clone());
         self.checking = Some(what);
         self.checked = None;
-        self.start(ctx, !matches!(file, Supply::Nothing | Supply::Free(_)), move |p| {
+        self.start(ctx, !matches!(file, Supply::Nothing | Supply::Free(_) | Supply::Content), move |p| {
             let root = card.raw.root.clone();
             let tmp = data.join("cache").join("dodat");
             let put = |from: &std::path::Path, r: &config::Requirement| {
@@ -599,14 +637,15 @@ impl App {
                 done
             };
             let mut found = None;
+            let content = matches!(file, Supply::Content);
             match file {
-                Supply::Nothing => {}
+                Supply::Nothing | Supply::Content => {}
                 Supply::File(from, r) => put(&from, &r)?,
                 Supply::Web(r) => put(&supply::download(&Hub::new(&data)?, &r, p)?, &r)?,
                 Supply::Free(page) => supply::free_game(&page, &data.join("volne-hry"), p)?,
                 Supply::Folder(dir, want) => {
                     let files = supply::list(&dir, p)?;
-                    let mut f = Found { dir: dir.clone(), copied: vec![], failed: vec![] };
+                    let mut f = Found { dir: dir.clone(), copied: vec![], failed: vec![], looked: None };
                     for r in &want {
                         p.check()?;
                         let Some(from) = supply::find(&files, r) else { continue };
@@ -621,8 +660,14 @@ impl App {
             }
             let card = card::compare(card::read(&root, Some(&card.raw), p)?, &cat);
             let dirs = with_free(&data, dirs);
-            let lib = Library::scan(&dirs, Some(&card), &data.join("cache").join("archivy"), &Library::wanted(&cat), p)?;
-            let states = games::evaluate(&cat, Some(&card), &lib, p)?;
+            let store = data.join("cache").join("archivy");
+            let mut lib = Library::scan(&dirs, Some(&card), &store, &Library::wanted(&cat), p)?;
+            let mut states = games::evaluate(&cat, Some(&card), &lib, p)?;
+            if content {
+                let looked = games::by_content(&cat, &states, &mut lib, &dirs, &store, p)?;
+                states = games::evaluate(&cat, Some(&card), &lib, p)?;
+                found = Some(Found { dir: PathBuf::new(), copied: vec![], failed: vec![], looked: Some(looked) });
+            }
             Ok(Msg::Checked(Box::new(Loaded { cfg, cat, card: Arc::new(card), lib: Arc::new(lib), states: Arc::new(states) }), found))
         });
     }
@@ -636,6 +681,13 @@ impl App {
                 let Some(d) = rfd::FileDialog::new().pick_folder() else { return };
                 let want = g.system.iter().map(|x| x.1.clone()).collect();
                 return self.check(ctx, Check::Folder, Supply::Folder(d, want));
+            }
+            Act::Content => {
+                if with_free(&self.data, self.settings.rom_dirs.clone()).is_empty() {
+                    self.checked = Some((WARN, tr!("Nejdřív přidej složku se svými archivy: klikni na „Přidat složku…“ na stránce Arkádové hry.", "First add the folder with your archives: click “Add folder…” on the Arcade games page.")));
+                    return;
+                }
+                return self.check(ctx, Check::Content, Supply::Content);
             }
             Act::Detail(k) => { self.checked = None; self.agreed = false; self.detail = g.zips.get(k).cloned(); return }
             Act::Unpack(k) => (k, g.system.get(k).and_then(|x| g.packed.get(&x.1.file)).map(|z| root.join(z))),
@@ -672,7 +724,7 @@ impl App {
         self.arrived.extend(&arrived);
         if let Some(f) = &found {
             // Složka bez užitku se mezi trvalé nepřidá.
-            if !arrived.is_empty() && !self.settings.rom_dirs.contains(&f.dir) {
+            if f.looked.is_none() && !arrived.is_empty() && !self.settings.rom_dirs.contains(&f.dir) {
                 self.settings.rom_dirs.push(f.dir.clone());
                 self.save();
             }
@@ -681,6 +733,17 @@ impl App {
         let (Some(l), Some(g), Some(what)) = (&self.loaded, &self.gone, self.checking.take()) else { return };
         let m = &g.2;
         self.checked = Some(match what {
+            Check::Content => {
+                let Some(k) = found.and_then(|f| f.looked) else { return };
+                let n = arrived.len();
+                let mut t = vec![tr!("Prohledané archivy: {}.", "Archives searched: {}.", k.archives)];
+                t.push(if n > 0 { tr!("Nalezeno a vybráno her: {n}. Teď klikni na „Zapsat na kartu…“.", "Games found and selected: {n}. Now click “Write to card…”.") }
+                    else if k.games == 0 { tr!("Žádná z chybějících her v nich není.", "None of the missing games are inside.") } else { String::new() });
+                if k.games > n { t.push(tr!("Nalezly se i alternativní verze nebo hry z Nechci: {}. Ty se samy nevybírají.", "Alternative versions or not wanted games were found too: {}. These are not selected automatically.", k.games - n)); }
+                if !k.failed.is_empty() { t.push(tr!("Nepovedlo se přečíst: {}.", "Could not read: {}.", k.failed.join("; "))); }
+                t.retain(|x| !x.is_empty());
+                (if n > 0 { GOOD } else { WARN }, t.join(" "))
+            }
             Check::Folder => {
                 let Some(f) = found else { return };
                 let n = arrived.len();
@@ -832,6 +895,7 @@ impl App {
                 (Tab::Cores, ico::CORE, tr!("Jádra", "Cores"), 0),
                 (Tab::Arcade, ico::GAME, tr!("Arkádové hry", "Arcade games"), 0),
                 (Tab::Files, ico::FOLDER, tr!("Ostatní hry", "Other games"), self.sel.copies.len().min(self.import.as_ref().map_or(0, |i| i.selected()))),
+                (Tab::Remove, ico::TRASH, tr!("Smazat z karty", "Delete from card"), self.picked.len()),
             ];
             if self.report.is_some() {
                 tabs.push((Tab::Report, ico::DONE, tr!("Poslední zápis", "Last write"), 0));
@@ -902,6 +966,19 @@ impl App {
                 if j.writing {
                     ui.label(RichText::new(tr!("Kartu teď nevytahuj.", "Do not remove the card now.")).color(WARN).small());
                 }
+                return;
+            }
+            if self.tab == Tab::Remove && self.loaded.is_some() {
+                let c = self.contents.as_ref();
+                let size: u64 = c.map_or(0, |c| self.picked.iter().filter_map(|i| c.things.get(*i)).map(|t| c.size(t)).sum());
+                ui.horizontal(|ui| {
+                    ui.label(dim(if self.picked.is_empty() { tr!("Nic není vybráno ke smazání.", "Nothing is selected for deletion.") } else { tr!("Vybráno ke smazání: {} ({})", "Selected for deletion: {} ({})", self.picked.len(), human_size(size)) }));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if danger(ui, tr!("Smazat z karty…", "Delete from card…"), !self.picked.is_empty()) {
+                            self.removing = c.map(|c| c.plan(&self.picked));
+                        }
+                    });
+                });
                 return;
             }
             ui.horizontal(|ui| {
@@ -1198,7 +1275,7 @@ impl App {
                 ui.allocate_ui_with_layout(vec2(ui.available_width(), 38.0), Layout::left_to_right(Align::Center), |ui| {
                     ui.set_min_size(vec2(ui.available_width(), 38.0));
                     ui.label(bold(name, 17.0));
-                    ui.label(dim(about));
+                    if p != 3 || ui.available_width() > 760.0 { ui.label(dim(about)); }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.add_space(16.0);
                         if p == 3 {
@@ -1208,6 +1285,9 @@ impl App {
                             }
                             if ui.add_enabled_ui(idle, |ui| button(ui, ico::FOLDER, tr!("Vybrat složku…", "Choose a folder…"))).inner {
                                 act = Some(Act::Folder);
+                            }
+                            if ui.add_enabled_ui(idle, |ui| ui.button(with_icon(ico::FIND, &tr!("Hledat podle obsahu", "Search by contents"), 14.5, TEXT))).inner.on_hover_text(tr!("Porovná obsah všech archivů zip, 7z a rar ve tvých složkách s tím, co chybí. Na názvu nezáleží. U velké sbírky to chvíli trvá.", "Compares the contents of all zip, 7z and rar archives in your folders with what is missing. File names do not matter. Takes a while with a large collection.")).clicked() {
+                                act = Some(Act::Content);
                             }
                             let done = self.saved.is_some_and(|t| t.elapsed().as_secs() < 3);
                             if button(ui, if done { ico::DONE } else { ico::SAVE }, if done { tr!("Uloženo", "Saved") } else { tr!("Uložit do TXT…", "Save as TXT…") }) {
@@ -1493,10 +1573,23 @@ impl App {
             let more = if bad.len() > 3 { tr!(" … a další: {}", " … and {} more", bad.len() - 3) } else { String::new() };
             self.notice(ui, WARN, tr!("Archivy, které nejde přečíst: {}{more}", "Archives that cannot be read: {}{more}", bad[..bad.len().min(3)].join("; ")));
         }
-        let fakes = self.loaded.as_ref().map(|l| l.lib.fakes.clone()).unwrap_or_default();
+        let (fakes, root) = self.loaded.as_ref().map(|l| (l.lib.fake_files.clone(), l.card.raw.root.clone())).unwrap_or_default();
         if !fakes.is_empty() {
-            let more = if fakes.len() > 30 { " …" } else { "" };
-            self.notice(ui, WARN, tr!("Tyhle soubory se jen jmenují zip, uvnitř hra není (nejspíš nepovedené stažení): {}{more}", "These files are only named zip, there is no game inside (probably a failed download): {}{more}", fakes[..fakes.len().min(30)].join(", ")));
+            let dirs: BTreeSet<String> = fakes.iter().filter_map(|f| f.parent()).map(|d| d.display().to_string()).collect();
+            let on_card = fakes.iter().any(|f| f.starts_with(&root));
+            self.notice(ui, WARN, tr!("Vadné zipy: {}. Není v nich hra, jen chybová stránka webu, která se uložila při nepovedeném stahování. Jsou k ničemu a můžeš je smazat. Leží tady: {}", "Broken zips: {}. There is no game inside, only a website error page saved by a failed download. They are useless and you can delete them. They are here: {}", fakes.len(), dirs.iter().cloned().collect::<Vec<_>>().join(", ")));
+            ui.horizontal(|ui| {
+                if on_card {
+                    if button(ui, ico::TRASH, tr!("Smazat z karty…", "Delete from card…")) {
+                        (self.tab, self.kind) = (Tab::Remove, 4);
+                        self.search.clear();
+                    }
+                } else if button(ui, ico::FOLDER, tr!("Otevřít složku", "Open the folder")) {
+                    if let Some(d) = dirs.first() { win::open(d); }
+                }
+                let names: Vec<String> = fakes.iter().filter_map(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).collect();
+                cut(ui, dim(names.join(", ")).small());
+            });
         }
         if add {
             self.add_folder(ctx);
@@ -2007,6 +2100,146 @@ impl App {
         }
     }
 
+    /// Karta se změnila, seznam na stránce Smazat z karty už neplatí.
+    fn forget_contents(&mut self) {
+        self.contents = None;
+        self.contents_asked = false;
+        self.removing = None;
+        self.picked.clear();
+    }
+
+    fn remove_page(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        title(ui, tr!("Smazat z karty", "Delete from card"), tr!("Zaškrtni, co už na kartě nechceš. Před smazáním uvidíš přesný seznam a všechno se nejdřív zkopíruje do zálohy v počítači.", "Tick what you no longer want on the card. You will see the exact list first, and everything is copied to a backup on this computer before it is deleted."));
+        if let Some((c, t, b)) = self.removed.clone() {
+            self.notice(ui, c, t);
+            if let Some(b) = b {
+                ui.horizontal(|ui| {
+                    if button(ui, ico::FOLDER, tr!("Otevřít zálohu", "Open the backup")) { win::open(&b.to_string_lossy()); }
+                    ui.label(dim(tr!("Chceš něco vrátit? Zkopíruj to ze zálohy zpátky na kartu do stejné složky.", "Want something back? Copy it from the backup to the same folder on the card.")).small());
+                });
+            }
+        }
+        let Some(l) = &self.loaded else { return };
+        if self.contents.is_none() {
+            if self.job.is_some() { return }
+            // Samo se načte jen jednou, po zrušení počká na tlačítko.
+            if !self.contents_asked || button(ui, ico::RELOAD, tr!("Načíst obsah karty", "Read the card contents")) {
+                self.contents_asked = true;
+                let (cfg, cat, card, fakes) = (l.cfg.clone(), l.cat.clone(), l.card.clone(), l.lib.fake_files.clone());
+                self.start(ctx, false, move |p| Ok(Msg::Contents(remove::list(&cfg, &cat, &card, &fakes, p)?)));
+            }
+            return;
+        }
+        let c = self.contents.take().unwrap();
+        let kinds = [
+            (None, tr!("Vše", "All")), (Some(remove::Kind::Arcade), tr!("Arkádové hry", "Arcade games")), (Some(remove::Kind::Game), tr!("Ostatní hry", "Other games")),
+            (Some(remove::Kind::Core), tr!("Jádra", "Cores")), (Some(remove::Kind::Broken), tr!("Vadné zipy", "Broken zips")),
+        ];
+        ui.horizontal_wrapped(|ui| {
+            for (k, (kind, name)) in kinds.iter().enumerate() {
+                let n = c.things.iter().filter(|t| kind.is_none_or(|x| t.kind == x)).count();
+                if ui.selectable_label(self.kind == k, format!("{name}  {n}")).clicked() { self.kind = k; }
+            }
+            self.search_box(ui);
+        });
+        let q = self.search.to_lowercase();
+        let kind = kinds[self.kind.min(4)].0;
+        let shown: Vec<usize> = (0..c.things.len()).filter(|i| { let t = &c.things[*i]; kind.is_none_or(|x| t.kind == x) && (q.is_empty() || t.matches(&q)) }).collect();
+        ui.horizontal(|ui| {
+            ui.label(dim(match kind {
+                Some(remove::Kind::Broken) => tr!("Uvnitř není hra, jen chybová stránka webu uložená při stahování. Můžeš je klidně smazat.", "There is no game inside, only a website error page saved during the download. You can safely delete them."),
+                Some(remove::Kind::Core) => tr!("Bez jádra nejdou spustit jeho hry. Menu a firmware tu schválně nejsou.", "Games do not start without their core. The menu and firmware are left out on purpose."),
+                _ => tr!("Uložené pozice, rekordy, nastavení a systémové soubory se nemažou.", "Saves, high scores, settings and system files are not deleted."),
+            }).small());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(16.0);
+                // „Vybrat vše“ jen pro zúžený seznam, ne pro celou kartu.
+                let all = !shown.is_empty() && shown.iter().all(|i| self.picked.contains(i));
+                if all || !self.picked.is_empty() && kind.is_none() && q.is_empty() {
+                    if ui.button(tr!("Zrušit výběr", "Clear selection")).clicked() { shown.iter().for_each(|i| { self.picked.remove(i); }); }
+                } else if (kind.is_some() || !q.is_empty()) && !shown.is_empty() && ui.button(tr!("Vybrat vše ({})", "Select all ({})", shown.len())).clicked() {
+                    self.picked.extend(&shown);
+                }
+            });
+        });
+        let w = list_width(ui);
+        let picked = &mut self.picked;
+        list(ui, ("remove", self.kind), 34.0, shown.len(), |ui, k| {
+            let i = shown[k];
+            let t = &c.things[i];
+            let was = picked.contains(&i);
+            let mut on = was;
+            let hit = row(ui, 34.0, was, |ui| {
+                cell(ui, w * 0.5, |ui| {
+                    ui.checkbox(&mut on, "");
+                    cut(ui, RichText::new(&t.name));
+                });
+                cell(ui, w * 0.17, |ui| match t.kind {
+                    remove::Kind::Arcade => chip(ui, tr!("arkáda", "arcade"), NEW),
+                    remove::Kind::Core => chip(ui, tr!("jádro", "core"), GOOD),
+                    remove::Kind::Game => chip(ui, t.system.clone(), ACCENT),
+                    remove::Kind::Broken => chip(ui, tr!("vadný zip", "broken zip"), WARN),
+                });
+                cell(ui, w * 0.1, |ui| cut(ui, dim(human_size(c.size(t))).small()));
+                cell(ui, w * 0.22, |ui| cut(ui, dim(&t.place).small()));
+            });
+            if hit { on = !was; }
+            if on { picked.insert(i); } else { picked.remove(&i); }
+        });
+        self.contents = Some(c);
+    }
+
+    fn confirm_remove(&mut self, ctx: &egui::Context) {
+        let Some(pl) = &self.removing else { return };
+        let (mut go, mut close) = (false, false);
+        let backup = self.data.join("backup");
+        egui::Modal::new("remove".into()).frame(boxed(PANEL).stroke(Stroke::new(1.0_f32, LINE)).inner_margin(Margin::same(22))).show(ctx, |ui| {
+            ui.set_width(600.0);
+            ui.label(bold(tr!("Opravdu smazat z karty?", "Really delete from the card?"), 21.0));
+            ui.label(self.target.as_ref().map(|t| t.label.clone()).unwrap_or_default());
+            ui.add_space(4.0);
+            ui.label(tr!("Smažou se tyhle soubory: {} ({})", "These files will be deleted: {} ({})", pl.files.len(), human_size(pl.bytes())));
+            for n in &pl.notes { ui.label(RichText::new(n).color(WARN)); }
+            boxed(CARD).inner_margin(Margin::same(10)).show(ui, |ui| scroll().id_salt("remove-files").max_height(230.0).show_rows(ui, 18.0, pl.files.len(), |ui, range| {
+                ui.set_width(ui.available_width());
+                for (f, n) in &pl.files[range] { cut(ui, dim(format!("{f}  ({})", human_size(*n))).small()); }
+            }));
+            ui.add_space(4.0);
+            if !pl.keys.is_empty() { ui.checkbox(&mut self.forget, tr!("Už mi je nenabízet (přidat mezi Nechci)", "Do not offer them again (add to Not wanted)")); }
+            ui.label(dim(tr!("Každý soubor se nejdřív zkopíruje do počítače a teprve potom smaže. Záloha: {}", "Each file is first copied to this computer and only then deleted. Backup: {}", backup.display())));
+            ui.add_space(8.0);
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                go = danger(ui, tr!("Smazat", "Delete"), !pl.files.is_empty());
+                close = ui.add_sized([100.0, 36.0], egui::Button::new(tr!("Zpět", "Back"))).clicked();
+            });
+        });
+        if go {
+            let pl = self.removing.take().unwrap();
+            self.remove(ctx, pl);
+        } else if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.removing = None;
+        }
+    }
+
+    fn remove(&mut self, ctx: &egui::Context, pl: remove::Plan) {
+        if self.job.is_some() { return }
+        let Some(l) = &self.loaded else { return };
+        let (cfg, cat, card, data) = (l.cfg.clone(), l.cat.clone(), l.card.clone(), self.data.clone());
+        let dirs = with_free(&data, self.settings.rom_dirs.clone());
+        self.forget_keys = if self.forget { pl.keys.clone() } else { vec![] };
+        self.removed = None;
+        self.start(ctx, true, move |p| {
+            let root = card.raw.root.clone();
+            let done = plan::remove(&data, &root, &pl.files, p)?;
+            // Přerušené mazání už něco smazalo, karta se proto načte znovu i tak.
+            let p = &if done.cancelled { Progress::silent() } else { p.clone() };
+            let card = card::compare(card::read(&root, Some(&card.raw), p)?, &cat);
+            let lib = Library::scan(&dirs, Some(&card), &data.join("cache").join("archivy"), &Library::wanted(&cat), p)?;
+            let states = games::evaluate(&cat, Some(&card), &lib, p)?;
+            Ok(Msg::Removed(Box::new(Loaded { cfg, cat, card: Arc::new(card), lib: Arc::new(lib), states: Arc::new(states) }), done))
+        });
+    }
+
     fn report(&mut self, ui: &mut egui::Ui) {
         let Some(r) = &self.report else { return };
         let ok = r.errors.is_empty() && !r.cancelled;
@@ -2126,10 +2359,12 @@ impl eframe::App for App {
                 Tab::Cores => self.cores(ui),
                 Tab::Arcade => self.arcade(ctx, ui),
                 Tab::Files => self.files(ctx, ui),
+                Tab::Remove => self.remove_page(ctx, ui),
                 Tab::Missing => self.missing(ctx, ui),
             });
         });
         self.confirm(ctx);
+        self.confirm_remove(ctx);
         self.detail(ctx);
         #[cfg(feature = "snapshot")]
         self.snapshot(ctx);
@@ -2144,7 +2379,7 @@ mod snapshot {
     impl Snap {
         /// Zuby kolečka nad středem seznamu, jako od skutečné myši.
         pub fn turn(&mut self, raw: &mut egui::RawInput) {
-            if let (Some((x, y)), 30 | 32) = (self.click, self.idle) {
+            if let (Some((x, y)), 30 | 32) = (self.click.first().copied(), self.idle) {
                 // Zip, který přibyl až po načtení karty: SIDI_LATE=odkud|kam.
                 if let (30, Ok(v)) = (self.idle, std::env::var("SIDI_LATE")) {
                     let (from, to) = v.split_once('|').unwrap();
@@ -2153,7 +2388,7 @@ mod snapshot {
                 let pos = egui::pos2(x, y);
                 raw.events.push(egui::Event::PointerMoved(pos));
                 raw.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: self.idle == 30, modifiers: Default::default() });
-                if self.idle == 32 { self.click = None; }
+                if self.idle == 32 { self.click.remove(0); if !self.click.is_empty() { self.idle = 10; } }
             }
             if self.file.is_none() || self.idle < 8 || self.wheel == 0 { return; }
             self.wheel -= 1;
@@ -2162,7 +2397,7 @@ mod snapshot {
         }
     }
     #[derive(Default)]
-    pub struct Snap { file: Option<PathBuf>, idle: u32, confirm: bool, write: bool, tab: usize, welcome: bool, part: usize, filter: usize, detail: bool, pub wheel: u32, click: Option<(f32, f32)>, folder: Option<PathBuf> }
+    pub struct Snap { file: Option<PathBuf>, idle: u32, confirm: bool, write: bool, tab: usize, welcome: bool, part: usize, filter: usize, detail: bool, pub wheel: u32, click: Vec<(f32, f32)>, folder: Option<PathBuf> }
     impl App {
         pub fn snapshot_args(&mut self, ctx: &egui::Context) {
             let a: Vec<String> = std::env::args().collect();
@@ -2174,7 +2409,7 @@ mod snapshot {
             self.snap.tab = get("--tab").and_then(|t| t.parse().ok()).unwrap_or(0);
             let num = |k: &str| get(k).and_then(|t| t.parse().ok()).unwrap_or(0);
             (self.snap.part, self.snap.filter, self.snap.wheel) = (num("--part"), num("--filter"), num("--wheel") as u32);
-            self.snap.click = get("--click").and_then(|t| { let (x, y) = t.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) });
+            self.snap.click = get("--click").unwrap_or_default().split(';').filter_map(|t| { let (x, y) = t.split_once(',')?; Some((x.parse().ok()?, y.parse().ok()?)) }).collect();
             self.snap.folder = get("--folder").map(PathBuf::from);
             self.snap.detail = a.iter().any(|x| x == "--detail");
             if let Some(l) = get("--lang") { cardkit::set_czech(l == "cs"); }
@@ -2190,7 +2425,8 @@ mod snapshot {
             if self.job.is_some() { self.snap.idle = 0; return; }
             self.snap.idle += 1;
             if self.snap.idle == 3 && self.report.is_none() {
-                self.tab = [Tab::Overview, Tab::Cores, Tab::Arcade, Tab::Files, Tab::Missing, Tab::Report, Tab::Todo][self.snap.tab];
+                self.tab = [Tab::Overview, Tab::Cores, Tab::Arcade, Tab::Files, Tab::Missing, Tab::Report, Tab::Todo, Tab::Remove][self.snap.tab];
+                self.kind = self.snap.filter.min(4);
                 (self.part, self.game_filter, self.todo_part) = (self.snap.part, self.snap.filter, self.snap.filter);
                 self.agreed = std::env::var("SIDI_AGREE").is_ok();
                 if self.snap.detail { self.detail = self.gone.as_ref().and_then(|g| g.2.zips.iter().find(|n| std::env::var("SIDI_GAME").map_or(true, |t| n.games[0].contains(&t))).cloned()); }

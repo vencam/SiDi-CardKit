@@ -100,6 +100,17 @@ fn main() -> anyhow::Result<()> {
         "broken" => for (g, s) in cat.games.iter().zip(&st) {
             if let GameState::Missing { broken: true, zips, parts } = s { println!("! {} ({}) alt {} {zips:?} chybí částí {}", g.file, g.mra.rom_base(&g.file), g.alternative, parts.len()); }
         },
+        // Co by šlo smazat, jen výpis do souboru.
+        "contents" => {
+            let t = std::time::Instant::now();
+            let k = cardkit::remove::list(&cfg, &cat, &c, &lib.fake_files, &p)?;
+            println!("obsah {} za {:?}", k.things.len(), t.elapsed());
+            let t = std::time::Instant::now();
+            let pl = k.plan(&(0..k.things.len()).collect());
+            println!("plán všeho {} souborů za {:?}", pl.files.len(), t.elapsed());
+            let v: Vec<String> = k.things.iter().flat_map(|t| t.files.iter().map(move |f| format!("{:?}\t{}\t{}\t{}", t.kind, t.system, f.1, f.0))).collect();
+            std::fs::write(&a[4], v.join("\n"))?;
+        }
         "ready" => for (g, s) in cat.games.iter().zip(&st) {
             if let GameState::Ready(_) = s { println!("+ {}", g.file); }
             if let GameState::Outdated { .. } = s { println!("~ {}", g.file); }

@@ -14,6 +14,7 @@ A Windows app that creates and updates SD cards for the [SiDi and SiDi128](https
 - The **To do** page shows only what needs attention: what to update, what the app can add and what you have to get. **Save as TXT…** saves the list of files you have to get. **Choose a folder…** searches a folder such as Downloads, copies the missing system files to the card (also from zips) and prepares the games it finds. **Check** re-checks the card without a full reload. **Not wanted** hides an item for good; you can restore it from the same page.
 - Lists everything that is missing: cores, BIOS and system files, and arcade zips with the MAME version, the files needed and where they go. It also explains step by step what to do next, and the list can be saved as text or CSV. Each item you have to get is marked **free** or **commercial**.
 - Downloads the few arcade games whose owners released them for free, from the [MAME project site](https://www.mamedev.org/roms/). You confirm non-commercial use first.
+- Deletes games, cores and broken zips from the card on the **Delete from card** page. It shows the exact list, asks for confirmation and copies every file to this computer before deleting it.
 
 ### Use
 
@@ -22,7 +23,7 @@ A Windows app that creates and updates SD cards for the [SiDi and SiDi128](https
 3. Check the selection and click **Write to card…**. The app shows the plan and asks for confirmation.
 4. Eject the card with "Safely Remove Hardware".
 
-For arcade games, add the folder with your zips on the **Arcade games** page. Subfolders, 7z and rar archives and zips packed inside a larger archive are read too. A zip with something extra at the end of its name, such as `game (1).zip`, is recognised by its contents.
+For arcade games, add the folder with your zips on the **Arcade games** page. Subfolders, 7z and rar archives and zips packed inside a larger archive are read too. A zip with something extra at the end of its name, such as `game (1).zip`, is recognised by its contents. If a zip has a completely different name, click **Search by contents** on the **To do → Get** page: it compares the contents of all archives in your folders, including 7z and rar, whatever they are called.
 
 **Firmware.** The app only stores `firmware.upg` on the card; you confirm the upgrade in the SiDi menu. On the classic SiDi, a board with firmware older than 14 December 2023 must be upgraded to the intermediate version first, otherwise it may be bricked. The app offers both.
 
@@ -30,6 +31,7 @@ For arcade games, add the folder with your zips on the **Arcade games** page. Su
 
 - Windows may warn about an unknown publisher because the exe is not signed. Choose *More info → Run anyway* only if you trust where you got it.
 - Replaced files are first copied to `%LOCALAPPDATA%\SiDi CardKit\backup`. To undo a change, copy them back.
+- Deleted files go to the same folder. Saves, high scores, settings, BIOS files, the menu and firmware are not offered for deletion, and a ROM shared with another game stays until you delete that game too. Backups are never removed automatically, so clear the folder yourself when you need the space.
 - Saves, disk images and your own versions of system files are never overwritten.
 - Older SiDi arcade cores are published as RAR archives. Unpacking them needs a current Windows 11; without it those cores are skipped.
 - No commercial games or copyrighted BIOS files are included or downloaded. You need your own.
@@ -54,6 +56,7 @@ Aplikace pro Windows, která vytváří a aktualizuje SD karty pro FPGA desky [S
 - Stránka **Co řešit** ukáže jen to, co potřebuje pozornost: co aktualizovat, co aplikace doplní a co musíš sehnat. **Uložit do TXT…** uloží seznam souborů, které musíš sehnat. **Vybrat složku…** prohledá třeba Stažené, chybějící systémové soubory zkopíruje na kartu (i ze zipů) a nalezené hry připraví k zápisu. **Zkontrolovat** projde kartu znovu bez celého načítání. **Nechci** položku natrvalo schová, vrátit ji jde na stejné stránce.
 - Sepíše všechno, co chybí: jádra, BIOSy a systémové soubory i zipy arkád s verzí MAME, potřebnými soubory a místem, kam patří. Krok za krokem popíše, jak pokračovat, a seznam jde uložit jako text nebo CSV. U všeho, co máš sehnat, je štítek **zdarma**, nebo **komerční**.
 - Pár arkádových her, které jejich majitelé uvolnili zdarma, stáhne z [webu projektu MAME](https://www.mamedev.org/roms/). Nejdřív potvrdíš nekomerční použití.
+- Na stránce **Smazat z karty** smaže hry, jádra a vadné zipy. Ukáže přesný seznam, počká na potvrzení a každý soubor před smazáním zkopíruje do počítače.
 
 ### Použití
 
@@ -62,7 +65,7 @@ Aplikace pro Windows, která vytváří a aktualizuje SD karty pro FPGA desky [S
 3. Zkontroluj výběr a klikni na **Zapsat na kartu…**. Aplikace ukáže plán a počká na potvrzení.
 4. Kartu odeber přes „Bezpečně odebrat hardware“.
 
-Složku se zipy pro arkády přidáš na stránce **Arkádové hry**. Prohledají se i podsložky, archivy 7z a rar a zipy zabalené ve větším archivu. Zip s něčím navíc na konci názvu, třeba `hra (1).zip`, aplikace pozná podle obsahu.
+Složku se zipy pro arkády přidáš na stránce **Arkádové hry**. Prohledají se i podsložky, archivy 7z a rar a zipy zabalené ve větším archivu. Zip s něčím navíc na konci názvu, třeba `hra (1).zip`, aplikace pozná podle obsahu. Když se zip jmenuje úplně jinak, klikni na stránce **Co řešit → Sehnat** na **Hledat podle obsahu**: porovná obsah všech archivů ve složkách, i 7z a rar, bez ohledu na název.
 
 **Firmware.** Aplikace jen uloží `firmware.upg` na kartu, nahrání do desky potvrdíš v menu SiDi. Klasické SiDi s firmwarem starším než 14. 12. 2023 potřebuje nejdřív mezikrok, jinak se deska může poškodit. Aplikace nabízí obojí.
 
@@ -70,6 +73,7 @@ Složku se zipy pro arkády přidáš na stránce **Arkádové hry**. Prohledaj�
 
 - Windows můžou varovat před neznámým vydavatelem, protože exe není podepsané. *Další informace → Přesto spustit* zvol, jen když důvěřuješ zdroji, odkud ho máš.
 - Nahrazované soubory se nejdřív zkopírují do `%LOCALAPPDATA%\SiDi CardKit\backup`. Změnu vrátíš tím, že je zkopíruješ zpátky.
+- Do stejné složky se ukládají i smazané soubory. Uložené pozice, rekordy, nastavení, BIOSy, menu a firmware se ke smazání nenabízejí a společná ROM zůstane, dokud nesmažeš i druhou hru, která ji používá. Zálohy se samy nemažou, takže když budeš potřebovat místo, složku promaž.
 - Uložené pozice, obrazy disků a tvoje vlastní verze systémových souborů se nikdy nepřepisují.
 - Starší arkádová jádra pro SiDi vycházejí v archivech RAR. K rozbalení je potřeba aktuální Windows 11, jinak se přeskočí.
 - Aplikace neobsahuje ani nestahuje komerční hry a chráněné BIOSy. Potřebuješ vlastní.

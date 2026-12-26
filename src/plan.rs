@@ -1,4 +1,4 @@
-//! Plán změn a jeho provedení. Nic se nepřepíše bez zálohy a nic se nemaže kromě souborů nahrazených novou verzí.
+//! Plán změn a jeho provedení. Nic se nepřepíše ani nesmaže bez ověřené zálohy v počítači.
 use crate::card::{Card, Status};
 use crate::catalog::{Catalog, Content};
 use crate::config::Config;
@@ -420,6 +420,49 @@ pub fn put_file(cfg_data: &Path, root: &Path, name: &str, file: &Path, sha: &str
     p.say(tr!("Zapisuju {name}", "Writing {name}"), -1.0);
     let mut w = Writer { root, backup: cfg_data.join("backup").join(win::timestamp()), used_backup: false };
     w.put(name, &mut std::fs::File::open(file)?, size, Some(sha), false, p)
+}
+
+/// Výsledek mazání z karty.
+#[derive(Default, Debug)]
+pub struct Removed {
+    pub files: usize,
+    pub bytes: u64,
+    pub errors: Vec<String>,
+    pub backup: Option<PathBuf>,
+    pub cancelled: bool,
+}
+
+/// Smaže soubory z karty. Každý se nejdřív zkopíruje do zálohy v počítači a kopie se ověří.
+pub fn remove(cfg_data: &Path, root: &Path, files: &[(String, u64)], p: &Progress) -> Result<Removed> {
+    if !root.is_dir() {
+        bail!("{}", tr!("Karta už není připojená.", "The card is no longer connected."));
+    }
+    let all: u64 = files.iter().map(|f| f.1).sum();
+    std::fs::create_dir_all(cfg_data)?;
+    let free = win::free_space(cfg_data).1;
+    if free < all + (1 << 30) {
+        bail!("{}", tr!("V počítači není dost místa na zálohu: je potřeba {}, volných je {}. Nic se nesmazalo.", "Not enough space on this computer for the backup: {} needed, {} free. Nothing was deleted.", human_size(all + (1 << 30)), human_size(free)));
+    }
+    let mut w = Writer { root, backup: cfg_data.join("backup").join(format!("{} smazano", win::timestamp())), used_backup: false };
+    let (mut rep, mut done) = (Removed::default(), 0u64);
+    for (rel, size) in files {
+        if p.check().is_err() { rep.cancelled = true; break }
+        p.say(tr!("Zálohuju a mažu {rel}", "Backing up and deleting {rel}"), done as f32 / all.max(1) as f32);
+        done += size;
+        match w.retire(rel) {
+            Ok(()) => { rep.files += 1; rep.bytes += size; }
+            Err(_) if !root.is_dir() => { rep.errors.push(tr!("Karta byla odpojena, zbytek se nesmazal.", "The card was removed, the rest was not deleted.")); break }
+            Err(e) => { rep.errors.push(format!("{rel}: {e:#}")); continue }
+        }
+        // Prázdná podsložka po hře na CD. Neprázdnou Windows smazat nedovolí, složky s jádry se nechávají.
+        let mut d = parent(rel);
+        while d.contains('/') && !["arcade", "computer", "console"].contains(&d.split('/').next().unwrap().to_lowercase().as_str()) {
+            if std::fs::remove_dir(w.target(d)?).is_err() { break }
+            d = parent(d);
+        }
+    }
+    rep.backup = w.used_backup.then(|| w.backup.clone());
+    Ok(rep)
 }
 
 pub fn execute(cfg_data: &Path, hub: &Hub, cat: &Catalog, card: &Card, lib: &Library, pl: &Plan, p: &Progress) -> Result<Report> {

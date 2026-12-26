@@ -19,6 +19,38 @@ pub struct Library {
     pub problems: Vec<String>,
     /// Soubory s příponou zip, které zipy nejsou, třeba uložená chybová stránka místo hry.
     pub fakes: Vec<String>,
+    /// Kde ty soubory leží.
+    pub fake_files: Vec<PathBuf>,
+    /// Všechny archivy 7z a rar ve složkách.
+    packs: Vec<PathBuf>,
+    /// Zipy nalezené podle obsahu, pod názvem, který hra čeká.
+    alias: HashMap<String, Vec<Place>>,
+    known: Vec<Alias>,
+}
+
+/// Archiv, ve kterém se našla hra podle obsahu. Pamatuje se, dokud se archiv nezmění nebo nezmizí.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Alias {
+    zip: String,
+    /// Zip, ze kterého se čte. U 7z a rar je v mezipaměti.
+    path: PathBuf,
+    inner: Option<usize>,
+    /// Archiv uživatele, jeho velikost a čas změny.
+    from: PathBuf,
+    stamp: (u64, u64),
+}
+
+/// Výsledek hledání podle obsahu.
+#[derive(Default)]
+pub struct Looked {
+    pub archives: usize,
+    pub games: usize,
+    pub failed: Vec<String>,
+}
+
+fn stamp(f: &Path) -> Option<(u64, u64)> {
+    let m = f.metadata().ok()?;
+    Some((m.len(), m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs()))
 }
 
 impl Library {
@@ -46,7 +78,22 @@ impl Library {
             }
         }
         l.drop_fakes(wanted);
+        l.packs = packs;
+        l.recall(folders, store);
         Ok(l)
+    }
+
+    /// Načte, co se dřív našlo podle obsahu a pořád platí.
+    fn recall(&mut self, folders: &[PathBuf], store: &Path) {
+        let v: Vec<Alias> = std::fs::read(store.with_file_name("obsah.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        for a in v {
+            if folders.iter().any(|f| a.from.starts_with(f)) && stamp(&a.from) == Some(a.stamp) && a.path.is_file() { self.learn(a); }
+        }
+    }
+
+    fn learn(&mut self, a: Alias) {
+        self.alias.entry(a.zip.clone()).or_default().push(Place { path: a.path.clone(), inner: a.inner });
+        self.known.push(a);
     }
 
     fn drop_fakes(&mut self, wanted: &HashSet<String>) {
@@ -56,9 +103,10 @@ impl Library {
             std::fs::File::open(p).and_then(|mut f| std::io::Read::read_exact(&mut f, &mut b)).map_or_else(|e| e.kind() != std::io::ErrorKind::UnexpectedEof, |_| &b == b"PK")
         };
         for (name, places) in self.zips.iter_mut().filter(|x| wanted.contains(x.0)) {
-            let n = places.len();
-            places.retain(|p| p.inner.is_some() || ok(&p.path));
-            if places.len() < n {
+            let (good, bad): (Vec<Place>, Vec<Place>) = std::mem::take(places).into_iter().partition(|p| p.inner.is_some() || ok(&p.path));
+            *places = good;
+            self.fake_files.extend(bad.iter().map(|p| p.path.clone()));
+            if !bad.is_empty() {
                 self.fakes.push(name.clone());
             }
         }
@@ -166,9 +214,10 @@ impl Reader {
     /// Podle součtu CRC se vezme cokoli. Podle pouhého názvu jen když většina zipu sedí a hra z něj bude celá.
     fn renamed(&mut self, s: &mut RomSet, lib: &Library, r: &Rom) {
         let names = self.names.get_or_insert_with(|| { let mut v: Vec<String> = lib.zips.keys().cloned().collect(); v.sort(); v });
-        let mut found = Vec::new();
+        let (mut found, mut places) = (Vec::new(), Vec::new());
         for z in &r.zips {
             let z = z.to_lowercase();
+            places.extend(lib.alias.get(&z).into_iter().flatten().cloned());
             let stem = z.trim_end_matches(".zip");
             if stem.is_empty() { continue }
             let from = names.partition_point(|n| n.as_str() < stem);
@@ -176,7 +225,8 @@ impl Reader {
         }
         let by_crc = |x: &crate::mra::Part, e: &ZipEntry| x.crcs.contains(&e.crc) || x.join.contains(&e.crc);
         let mut packs: Vec<Vec<ZipEntry>> = Vec::new();
-        for p in found.iter().filter_map(|n| lib.zips.get(n)).flatten() {
+        places.extend(found.iter().filter_map(|n| lib.zips.get(n)).flatten().cloned());
+        for p in &places {
             let v = self.seen.entry(p.clone()).or_insert_with(|| list_zip(p.clone()).unwrap_or_default());
             s.files.extend(v.iter().filter(|e| parts(r).any(|x| by_crc(x, e))).cloned());
             if missing_parts(r, s).is_empty() { return }
@@ -205,6 +255,95 @@ impl Reader {
             }
         }
     }
+}
+
+/// Najde chybějící hry podle součtů CRC ve všech archivech ve složkách, ať se jmenují jakkoli.
+/// Co se našlo, uloží, aby to platilo i při dalším načtení.
+pub fn by_content(cat: &Catalog, states: &[GameState], lib: &mut Library, folders: &[PathBuf], store: &Path, p: &Progress) -> Result<Looked> {
+    let deep = store.with_file_name("obsah");
+    let mut look = Looked::default();
+    let lost: Vec<&Game> = cat.games.iter().zip(states).filter(|x| matches!(x.1, GameState::Missing { .. })).map(|x| x.0).filter(|g| g.mra.main_rom(&RomSet::default()).is_some_and(|r| !r.zips.is_empty())).collect();
+    let needed: HashSet<u32> = lost.iter().filter_map(|g| g.mra.main_rom(&RomSet::default())).flat_map(parts).flat_map(|x| x.crcs.iter().chain(&x.join)).copied().collect();
+    let mut places: Vec<(Place, PathBuf)> = lib.zips.values().flatten().filter(|x| folders.iter().any(|f| x.path.starts_with(f))).map(|x| (x.clone(), x.path.clone())).collect();
+    places.sort_by(|a, b| (&a.1, a.0.inner).cmp(&(&b.1, b.0.inner)));
+    let total = (places.len() + lib.packs.len()).max(1) as f32;
+    let mut at: HashMap<u32, Vec<usize>> = HashMap::new();
+    let mut hits: Vec<(Place, PathBuf)> = Vec::new();
+    let mut note = |x: Place, from: PathBuf| {
+        let mut crcs: Vec<u32> = list_zip(x.clone()).unwrap_or_default().iter().map(|e| e.crc).filter(|c| needed.contains(c)).collect();
+        crcs.sort_unstable();
+        crcs.dedup();
+        if crcs.is_empty() { return }
+        for c in crcs { at.entry(c).or_default().push(hits.len()); }
+        hits.push((x, from));
+    };
+    let read = |i: usize, f: &Path| {
+        let name = f.file_name().unwrap_or_default().to_string_lossy();
+        p.say(tr!("Porovnávám obsah: {name} ({} z {total})", "Comparing contents: {name} ({} of {total})", i + 1), i as f32 / total);
+    };
+    let n = places.len();
+    for (i, (x, from)) in places.into_iter().enumerate() {
+        p.check()?;
+        if x.inner.is_none() { look.archives += 1; }
+        read(i, &from);
+        note(x, from);
+    }
+    let mut keep = HashSet::new();
+    for (i, f) in lib.packs.iter().enumerate() {
+        p.check()?;
+        read(n + i, f);
+        look.archives += 1;
+        match archive::spot(&deep, f).and_then(|d| { keep.insert(d.clone()); std::fs::create_dir_all(&d)?; archive::contents(f, &d, &needed, p) }) {
+            Ok(v) => v.into_iter().for_each(|z| note(Place { path: z, inner: None }, f.clone())),
+            Err(e) => { p.check()?; look.failed.push(format!("{}: {e:#}", f.file_name().unwrap_or_default().to_string_lossy())) }
+        }
+    }
+    let mut rd = Reader::default();
+    for (i, g) in lost.iter().enumerate() {
+        p.check()?;
+        if i % 50 == 0 { p.say(tr!("Skládám nalezené hry", "Putting the games together"), -1.0); }
+        let set = rd.set(lib, g);
+        let Some(r) = g.mra.main_rom(&set) else { continue };
+        // Stejný archiv mohl před chvílí vyřešit i tuhle hru.
+        if missing_parts(r, &set).is_empty() { look.games += 1; continue }
+        let mut left: Vec<Vec<usize>> = parts(r).filter(|x| !x.crcs.is_empty() && !x.crcs.iter().any(|c| set.files.iter().any(|f| f.crc == *c)))
+            .map(|x| x.crcs.iter().chain(&x.join).filter_map(|c| at.get(c)).flatten().copied().collect()).filter(|v: &Vec<usize>| !v.is_empty()).collect();
+        // Vždycky ten archiv, který doplní nejvíc chybějících souborů.
+        let mut pick = Vec::new();
+        while !left.is_empty() {
+            let mut n: BTreeMap<usize, usize> = BTreeMap::new();
+            left.iter().for_each(|v| v.iter().collect::<BTreeSet<_>>().into_iter().for_each(|k| *n.entry(*k).or_default() += 1));
+            let best = n.iter().max_by_key(|x| (*x.1, std::cmp::Reverse(*x.0))).map(|x| *x.0).unwrap();
+            left.retain(|v| !v.contains(&best));
+            pick.push(best);
+        }
+        let zip = r.zips[0].to_lowercase();
+        let before = (lib.known.len(), lib.alias.get(&zip).cloned());
+        for k in pick {
+            let (x, from) = &hits[k];
+            let Some(stamp) = stamp(from) else { continue };
+            let a = Alias { zip: zip.clone(), path: x.path.clone(), inner: x.inner, from: from.clone(), stamp };
+            if !lib.known.contains(&a) { lib.learn(a); }
+        }
+        let set = rd.set(lib, g);
+        if g.mra.main_rom(&set).is_some_and(|r| missing_parts(r, &set).is_empty()) {
+            look.games += 1;
+        } else {
+            lib.known.truncate(before.0);
+            match before.1 { Some(v) => { lib.alias.insert(zip, v); } None => { lib.alias.remove(&zip); } }
+        }
+    }
+    close_packs();
+    // V mezipaměti zůstane jen to, z čeho se budou hry skládat.
+    for e in std::fs::read_dir(&deep).into_iter().flatten().flatten() {
+        if !keep.contains(&e.path()) { let _ = std::fs::remove_dir_all(e.path()); }
+        else if !lib.known.iter().any(|a| a.path.starts_with(e.path())) { let _ = std::fs::remove_dir_all(e.path().join("zipy")); }
+    }
+    let file = store.with_file_name("obsah.json");
+    let tmp = file.with_extension("cast");
+    std::fs::write(&tmp, serde_json::to_vec(&lib.known)?)?;
+    std::fs::rename(tmp, file)?;
+    Ok(look)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -512,5 +651,64 @@ mod tests {
         zip("hra (1).zip", &[("p.1", b"program")]);
         assert_eq!(look(), (0, vec![]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Hledání podle obsahu: jiný název zipu, 7z s podsložkou, hra složená ze dvou archivů a paměť pro příště.
+    #[test]
+    fn finds_by_content() {
+        use super::*;
+        use crate::mra::Mra;
+        use std::io::Write;
+        let top = std::env::temp_dir().join(format!("cardkit-obsah-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        let (dir, store) = (top.join("hry"), top.join("cache/archivy"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let zip = |name: &str, files: &[(&str, &[u8])]| {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(dir.join(name)).unwrap());
+            for (n, d) in files {
+                z.start_file(*n, zip::write::SimpleFileOptions::default()).unwrap();
+                z.write_all(d).unwrap();
+            }
+            z.finish().unwrap();
+        };
+        let crc = |d: &str| { zip("crc.zip", &[("x", d.as_bytes())]); list_zip(Place { path: dir.join("crc.zip"), inner: None }).unwrap()[0].crc };
+        let game = |set: &str, want: &[&str]| {
+            let x: String = want.iter().enumerate().map(|(i, d)| format!("<part name=\"{set}.{i}\" crc=\"{:08x}\"/>", crc(d))).collect();
+            let t = format!("<misterromdescription><name>{set}</name><rom index=\"0\" zip=\"{set}.zip\" md5=\"None\">{x}</rom></misterromdescription>");
+            Game { file: format!("{set}.mra"), mra: Mra::parse(t.as_bytes()).unwrap(), core: 0, alternative: false, system: false }
+        };
+        let games = vec![game("aa", &["a0", "a1"]), game("bb", &["b0", "b1", "b2"]), game("cc", &["c0", "c1"]), game("dd", &["d0", "d1", "d2"])];
+        std::fs::remove_file(dir.join("crc.zip")).unwrap();
+        // aa: úplně jiný název. bb: 7z se složkou a jednou novější částí. cc: ze dvou archivů. dd: jen jeden soubor ze tří.
+        zip("Moje oblibena.zip", &[("x", b"a0"), ("y", b"a1")]);
+        zip("prvni.zip", &[("x", b"c0"), ("z", b"d0")]);
+        let src = top.join("zdroj/slozka");
+        std::fs::create_dir_all(&src).unwrap();
+        for (n, d) in [("bb.0", "b0"), ("bb.1", "b1"), ("bb.2", "novejsi"), ("jiny.bin", "c1")] { std::fs::write(src.join(n), d).unwrap(); }
+        let ok = crate::win::tar().unwrap().args(["-a", "-cf"]).arg(dir.join("neco.7z")).arg("-C").arg(top.join("zdroj")).arg("slozka").status().unwrap();
+        assert!(ok.success());
+        let cat = Catalog { board: crate::config::Board::SiDi, cores: vec![], menu: None, firmware: None, games, known: HashMap::new(), known_firmware: HashMap::new(), notes: vec![], info: vec![], complete: true };
+        let (p, wanted) = (Progress::silent(), Library::wanted(&cat));
+        let scan = || Library::scan(&[dir.clone()], None, &store, &wanted, &p).unwrap();
+        let ready = |l: &Library| evaluate(&cat, None, l, &p).unwrap().iter().map(|s| matches!(s, GameState::Ready(_))).collect::<Vec<_>>();
+        let mut lib = scan();
+        assert_eq!(ready(&lib), [false; 4]);
+        for _ in 0..2 {
+            let states = evaluate(&cat, None, &lib, &p).unwrap();
+            let look = by_content(&cat, &states, &mut lib, &[dir.clone()], &store, &p).unwrap();
+            assert_eq!((look.archives, look.failed.len()), (3, 0));
+            assert_eq!(ready(&lib), [true, true, true, false]);
+            // Platí i po novém načtení.
+            lib = scan();
+            assert_eq!(ready(&lib), [true, true, true, false]);
+        }
+        let set = Reader::default().set(&lib, &cat.games[1]);
+        let r = cat.games[1].mra.main_rom(&set).unwrap();
+        assert_eq!(set.differing(r), ["bb.2"]);
+        assert_eq!(crate::mra::build_rom(r, &set).unwrap().0, b"b0b1novejsi");
+        std::fs::remove_file(dir.join("neco.7z")).unwrap();
+        assert_eq!(ready(&scan()), [true, false, false, false]);
+        std::fs::remove_dir_all(&top).unwrap();
     }
 }

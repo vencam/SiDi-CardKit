@@ -65,6 +65,45 @@ pub fn zips(file: &Path, dir: &Path, wanted: &HashSet<String>, p: &Progress) -> 
     files(&out)
 }
 
+/// Projde celý archiv bez ohledu na názvy. Vrátí zipy, ve kterých je aspoň jeden soubor s hledaným součtem CRC.
+/// Seznam součtů zůstane uložený, takže archiv bez užitku se příště už nerozbaluje.
+pub fn contents(file: &Path, dir: &Path, needed: &HashSet<u32>, p: &Progress) -> Result<Vec<PathBuf>> {
+    const LIMIT: u64 = 8 << 30;
+    let (sums, out, tmp) = (dir.join("soucty.txt"), dir.join("zipy"), dir.join("rozbalene"));
+    let hit = |t: &str| t.lines().filter_map(|l| u32::from_str_radix(l, 16).ok()).any(|c| needed.contains(&c));
+    if let Ok(t) = std::fs::read_to_string(&sums) {
+        if !hit(&t) { return Ok(vec![]) }
+        if out.is_dir() { return files(&out) }
+    }
+    let size: u64 = list(file, dir, p)?.iter().map(|x| x.1).sum();
+    // Místo je potřeba dvakrát: na rozbalené soubory a na zip z nich.
+    if size > LIMIT || win::free_space(dir).1 < size * 2 + RESERVE {
+        bail!("{}", tr!("po rozbalení má {}, to je moc", "it is {} when unpacked, which is too much", crate::human_size(size)));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&tmp)?;
+    std::fs::create_dir_all(&out)?;
+    let done = (|| -> Result<Vec<PathBuf>> {
+        run(&["-xf".as_ref(), file.as_os_str(), "-C".as_ref(), tmp.as_os_str()], &dir.join("vypis.txt"), dir, p)?;
+        for (i, f) in files(&tmp)?.into_iter().enumerate() {
+            if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) { std::fs::rename(&f, out.join(format!("{i}.zip")))?; }
+        }
+        if !files(&tmp)?.is_empty() { pack(&tmp, &out.join("volne.zip"), "")?; }
+        let (mut text, mut good) = (String::new(), Vec::new());
+        for z in files(&out)? {
+            let t: String = crate::mra::list_zip(z.as_path()).unwrap_or_default().iter().map(|e| format!("{:08x}\n", e.crc)).collect();
+            if hit(&t) { good.push(z) } else { std::fs::remove_file(&z)? }
+            text += &t;
+        }
+        std::fs::write(&sums, text)?;
+        Ok(good)
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    if done.as_ref().map_or(true, |v| v.is_empty()) { let _ = std::fs::remove_dir_all(&out); }
+    done
+}
+
 /// Obsah archivu: název tak, jak ho vypsal tar, a velikost.
 pub fn list(file: &Path, dir: &Path, p: &Progress) -> Result<Vec<(String, u64)>> {
     std::fs::create_dir_all(dir)?;
@@ -131,7 +170,7 @@ fn pack(from: &Path, to: &Path, stem: &str) -> Result<()> {
     let all = files(from)?;
     // Podsložky rozlišují verze hry, proto zůstanou. Vynechá se jen složka, která obaluje celý archiv.
     let first = |f: &PathBuf| f.strip_prefix(from).ok().and_then(|r| r.parent()?.components().next()).map(|c| c.as_os_str().to_owned());
-    let top = all.first().and_then(first).filter(|t| t.to_string_lossy().eq_ignore_ascii_case(stem) && all.iter().all(|f| first(f).as_ref() == Some(t)));
+    let top = all.first().and_then(first).filter(|t| (stem.is_empty() || t.to_string_lossy().eq_ignore_ascii_case(stem)) && all.iter().all(|f| first(f).as_ref() == Some(t)));
     let base = top.map_or(from.to_path_buf(), |t| from.join(t));
     for f in all {
         z.start_file(f.strip_prefix(&base)?.to_string_lossy().replace('\\', "/"), how)?;

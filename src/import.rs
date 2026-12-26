@@ -321,6 +321,17 @@ fn sheet(r: &Raw) -> Option<Vec<String>> {
         From::Zip(e) => { open_zip(&e.zip).ok()?.by_index(e.index).ok()?.take(1 << 20).read_to_end(&mut b).ok()?; }
         From::Packed { .. } => return None,
     }
+    Some(track_names(b))
+}
+
+/// Soubory se stopami, které uvádí CUE na disku.
+pub(crate) fn tracks(cue: &Path) -> Option<Vec<String>> {
+    let mut b = Vec::new();
+    std::fs::File::open(cue).ok()?.take(1 << 20).read_to_end(&mut b).ok()?;
+    Some(track_names(b))
+}
+
+fn track_names(b: Vec<u8>) -> Vec<String> {
     let text = String::from_utf8(b).unwrap_or_else(|e| crate::win::from_ansi(e.as_bytes()));
     let mut v: Vec<String> = Vec::new();
     for l in text.lines().map(|l| l.trim().trim_start_matches('\u{feff}')) {
@@ -329,7 +340,7 @@ fn sheet(r: &Raw) -> Option<Vec<String>> {
         let n = n.rsplit(['/', '\\']).next().unwrap_or("").to_string();
         if !v.contains(&n) { v.push(n); }
     }
-    Some(v)
+    v
 }
 
 fn stem(n: &str) -> &str {

@@ -9,6 +9,7 @@ pub mod import;
 pub mod missing;
 pub mod mra;
 pub mod plan;
+pub mod remove;
 pub mod seen;
 pub mod supply;
 pub mod win;
