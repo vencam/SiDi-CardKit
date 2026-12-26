@@ -6,6 +6,8 @@
 
 A Windows app that creates and updates SD cards for the [SiDi and SiDi128](https://github.com/ManuFerHi/SiDi-FPGA) FPGA boards.
 
+**[⬇ Download SiDi-CardKit.exe](https://github.com/vencam/SiDi-CardKit/releases/latest)** · 64-bit Windows (tested on Windows 11), no installation
+
 ![Overview of a card](docs/overview-en.png)
 
 - Reads a card and compares it with the latest cores, menu and firmware on GitHub. New releases are found automatically, the app does not need to be rebuilt.
@@ -51,6 +53,8 @@ For arcade games, add the folder with your zips on the **Arcade games** page. Su
 ## Česky
 
 Aplikace pro Windows, která vytváří a aktualizuje SD karty pro FPGA desky [SiDi a SiDi128](https://github.com/ManuFerHi/SiDi-FPGA).
+
+**[⬇ Stáhnout SiDi-CardKit.exe](https://github.com/vencam/SiDi-CardKit/releases/latest)** · 64bitové Windows (vyzkoušeno na Windows 11), bez instalace
 
 ![Přehled karty](docs/overview-cs.png)
 
@@ -107,5 +111,7 @@ by WMS · author of [ZXRay](https://zxray.win) / autor [ZXRay](https://zxray.win
 - Cores, menu and firmware: [ManuFerHi/SiDi-FPGA](https://github.com/ManuFerHi/SiDi-FPGA), [mist-devel](https://github.com/mist-devel), [jotego](https://github.com/jotego) and other core authors. They are downloaded from their repositories and keep their own licences.
 - MRA conversion follows [mist-devel/mra-tools-c](https://github.com/mist-devel/mra-tools-c); its test files are in `tests/mra`.
 - Rust libraries: `THIRD-PARTY-LICENSES.txt`.
+
+SiDi CardKit is released under the [MIT License](LICENSE). / SiDi CardKit je pod [licencí MIT](LICENSE).
 
 This is an independent project, not affiliated with the authors of SiDi. / Nezávislý projekt, s autory SiDi není nijak spojený.
