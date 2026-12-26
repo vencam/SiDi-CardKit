@@ -116,6 +116,9 @@ pub struct FreeGames {
 /// Kam patří hry jednoho počítače nebo konzole a podle čeho se poznají.
 #[derive(Clone, Deserialize)]
 pub struct GameSystem {
+    /// Počítač, jinak konzole. Starší uživatelská konfigurace to neuvádí, doplní se z vestavěné.
+    #[serde(default)]
+    pub computer: Option<bool>,
     pub name: String,
     /// Složka, kterou jádro na kartě otevírá.
     pub dir: String,
@@ -181,7 +184,11 @@ impl Config {
         let text = std::fs::read_to_string(&p).with_context(|| tr!("Nejde přečíst {}", "Cannot read {}", p.display()))?;
         let mut c: Config = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .with_context(|| tr!("Chyba v konfiguraci {}", "Error in configuration {}", p.display()))?;
-        if c.game_systems.is_empty() { c.game_systems = Self::default_config().game_systems; }
+        let own = Self::default_config().game_systems;
+        if c.game_systems.is_empty() { c.game_systems = own.clone(); }
+        for s in c.game_systems.iter_mut().filter(|s| s.computer.is_none()) {
+            s.computer = own.iter().find(|o| o.dir.eq_ignore_ascii_case(&s.dir)).and_then(|o| o.computer);
+        }
         Ok(c)
     }
 

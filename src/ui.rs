@@ -393,6 +393,11 @@ fn primary(ui: &mut egui::Ui, text: String, on: bool) -> bool {
         .fill(if on { ACCENT } else { CARD }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(10)).min_size(vec2(140.0, 38.0));
     ui.add_enabled(on, b).clicked()
 }
+/// 124940 -> „124 940“
+fn thousands(n: usize) -> String {
+    let s = n.to_string();
+    s.char_indices().flat_map(|(i, c)| (i > 0 && (s.len() - i) % 3 == 0).then_some('\u{a0}').into_iter().chain([c])).collect()
+}
 fn danger(ui: &mut egui::Ui, text: String, on: bool) -> bool {
     let b = egui::Button::new(bold(text, 15.0).color(if on { Color32::from_rgb(40, 10, 8) } else { DIM }))
         .fill(if on { BAD } else { CARD }).stroke(Stroke::NONE).corner_radius(CornerRadius::same(10)).min_size(vec2(140.0, 38.0));
@@ -1047,6 +1052,8 @@ impl App {
                 }
             }
         });
+        ui.add_space(4.0);
+        self.game_counts(ctx, ui);
         ui.add_space(4.0);
         boxed(PANEL).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -2108,6 +2115,51 @@ impl App {
         self.picked.clear();
     }
 
+    /// Přečte, co je na kartě. Samo jen jednou, po zrušení nebo chybě počká na tlačítko.
+    fn read_contents(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let Some(l) = &self.loaded else { return };
+        if self.job.is_some() { return }
+        if (!self.contents_asked && self.error.is_none()) || button(ui, ico::RELOAD, tr!("Načíst obsah karty", "Read the card contents")) {
+            self.contents_asked = true;
+            let (cfg, cat, card, fakes) = (l.cfg.clone(), l.cat.clone(), l.card.clone(), l.lib.fake_files.clone());
+            self.start(ctx, false, move |p| Ok(Msg::Contents(remove::list(&cfg, &cat, &card, &fakes, p)?)));
+        }
+    }
+
+    /// Kolik her pro konzole a počítače na kartě je, po systémech.
+    fn game_counts(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        boxed(PANEL).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(bold(tr!("Hry pro konzole a počítače", "Console and computer games"), 17.0));
+            let Some(c) = &self.contents else {
+                if self.job.is_some() { ui.label(dim(tr!("Počítám hry na kartě…", "Counting games on the card…"))); }
+                self.read_contents(ctx, ui);
+                return;
+            };
+            if c.systems.is_empty() {
+                ui.label(dim(tr!("Ve složkách her na kartě zatím nic není.", "There is nothing in the game folders on the card yet.")));
+                return;
+            }
+            for (computer, name) in [(false, tr!("Konzole", "Consoles")), (true, tr!("Počítače", "Computers"))] {
+                let n: usize = c.systems.iter().filter(|s| s.1 == computer).map(|s| s.2).sum();
+                if n == 0 { continue }
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(bold(thousands(n), 20.0).color(GOOD));
+                    ui.label(dim(name));
+                });
+                ui.horizontal_wrapped(|ui| for s in c.systems.iter().filter(|s| s.1 == computer) {
+                    // Tlačítko bez reakce: na rozdíl od rámečku se celé zalomí na další řádek.
+                    let color = if computer { NEW } else { ACCENT };
+                    let text = RichText::new(format!("{}  {}", s.0, thousands(s.2))).color(color).size(12.5);
+                    ui.add(egui::Button::new(text).wrap_mode(egui::TextWrapMode::Extend).fill(color.gamma_multiply(0.16)).stroke(Stroke::NONE).corner_radius(CornerRadius::same(9)).sense(Sense::hover()));
+                });
+            }
+            ui.add_space(4.0);
+            ui.label(dim(tr!("Počítají se soubory: hra na dvou disketách nebo ve dvou verzích je tu dvakrát.", "Files are counted: a game on two disks or in two versions counts twice.")).small());
+        });
+    }
+
     fn remove_page(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         title(ui, tr!("Smazat z karty", "Delete from card"), tr!("Zaškrtni, co už na kartě nechceš. Před smazáním uvidíš přesný seznam a všechno se nejdřív zkopíruje do zálohy v počítači.", "Tick what you no longer want on the card. You will see the exact list first, and everything is copied to a backup on this computer before it is deleted."));
         if let Some((c, t, b)) = self.removed.clone() {
@@ -2119,15 +2171,8 @@ impl App {
                 });
             }
         }
-        let Some(l) = &self.loaded else { return };
         if self.contents.is_none() {
-            if self.job.is_some() { return }
-            // Samo se načte jen jednou, po zrušení počká na tlačítko.
-            if !self.contents_asked || button(ui, ico::RELOAD, tr!("Načíst obsah karty", "Read the card contents")) {
-                self.contents_asked = true;
-                let (cfg, cat, card, fakes) = (l.cfg.clone(), l.cat.clone(), l.card.clone(), l.lib.fake_files.clone());
-                self.start(ctx, false, move |p| Ok(Msg::Contents(remove::list(&cfg, &cat, &card, &fakes, p)?)));
-            }
+            self.read_contents(ctx, ui);
             return;
         }
         let c = self.contents.take().unwrap();

@@ -38,6 +38,8 @@ impl Thing {
 #[derive(Clone, Default)]
 pub struct Contents {
     pub things: Vec<Thing>,
+    /// Kolik her má na kartě který systém: (název, je to počítač, počet).
+    pub systems: Vec<(String, bool, usize)>,
     /// ROM arkádových her: klíč -> cesta a velikost.
     roms: HashMap<String, (String, u64)>,
 }
@@ -141,6 +143,11 @@ pub fn list(cfg: &Config, cat: &Catalog, card: &Card, fakes: &[PathBuf], p: &Pro
             }
         }
     }
+    for s in &cfg.game_systems {
+        let n = c.things.iter().filter(|t| t.kind == Kind::Game && t.system == s.name).count();
+        if n > 0 { c.systems.push((s.name.clone(), s.computer.unwrap_or(false), n)); }
+    }
+    c.systems.sort_by_key(|x| std::cmp::Reverse(x.2));
     for f in fakes {
         let Ok(rel) = f.strip_prefix(root) else { continue };
         let rel = rel.to_string_lossy().replace('\\', "/");
@@ -228,6 +235,7 @@ mod tests {
         let c = list(&cfg, &cat, &card, &[root.join("Arcade/ROMS/pow.zip"), top.join("jinde.zip")], &p).unwrap();
         let names: Vec<_> = c.things.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(names, ["Druha", "Prvni", "Treti", "jtcps1", "jtcps15", "Disk", "Hra", "pow.zip"]);
+        assert_eq!(c.systems.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(), [(false, 1), (false, 1)]);
         let plan = |n: &[&str]| c.plan(&c.things.iter().enumerate().filter(|x| n.contains(&x.1.name.as_str())).map(|x| x.0).collect());
         let files = |pl: &Plan| pl.files.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
         // Společná ROM zůstane, dokud ji potřebuje druhá hra.
